@@ -103,6 +103,9 @@ class App:
     def make_logbook(self):
         from .ui.logbook import LogbookScreen
         return LogbookScreen(self)
+    def make_list(self):
+        from .ui.listview import ListScreen
+        return ListScreen(self)
     def make_admin(self):
         from .ui.admin import AdminScreen
         return AdminScreen(self)

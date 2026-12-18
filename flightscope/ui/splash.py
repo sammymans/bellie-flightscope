@@ -1,5 +1,5 @@
-"""Loading screen: a plane flies across the sky for a few seconds, then the map. Finding planes happens on the map
-(its 'Looking for planes' banner), so a slow feed never keeps a child staring at this. Its first frame, frozen, is
+"""Loading screen: a plane flies across the sky for a few seconds, then the map. Finding flyers happens on the map
+(its 'Looking for flyers' banner), so a slow feed never keeps a child staring at this. Its first frame, frozen, is
 also the boot screen (App.save_boot_frame -> flightscope-bootsplash.service), so the boot picture comes alive."""
 from __future__ import annotations
 import math, time, pygame

@@ -98,7 +98,7 @@ class LogbookScreen:
             ph = photo(e)
             if ph: s.blit(vscale(ph, pr.w, pr.h), pr)
             else:
-                s.blit(plane_art(pr.w, pr.h, "", e.get("kind") == "Helicopter"), pr)
+                s.blit(plane_art(pr.w, pr.h, "", names.class_of_label(e.get("kind") or "")), pr)
             draw_icon(s, "star", (pr.x + 14, pr.y + 14), ORANGE)
             if e["times_seen"] > 1:
                 br = pygame.Rect(pr.x + 26, pr.y + 4, 34, 20); pygame.draw.rect(s, ORANGE, br, border_radius=10); pygame.draw.rect(s, PAPER, br, 2, border_radius=10)
@@ -156,7 +156,7 @@ class LogEntryScreen:
         pr = pygame.Rect(0, 0, W, 210); ph = photo(e)
         if ph: s.blit(vscale(ph, pr.w, pr.h), pr)
         else:
-            s.blit(plane_art(pr.w, pr.h, "", e.get("kind") == "Helicopter", radius=0), pr)
+            s.blit(plane_art(pr.w, pr.h, "", names.class_of_label(e.get("kind") or ""), radius=0), pr)
         if ph and e.get("credit"): halo_text(s, f"photo: {e['credit']}", 11, INK_SOFT, (W - 10, pr.bottom - 8), "bottomright", bold=False)
         self.back.draw(s)
         y = pr.bottom + 8
