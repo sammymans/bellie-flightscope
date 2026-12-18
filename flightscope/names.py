@@ -65,21 +65,100 @@ def is_kind_word(name: str) -> bool:
 
 _CATEGORY = {"A1": "Small plane", "A2": "Small plane", "A3": "Airliner", "A4": "Big jet", "A5": "Big jet", "A6": "Fast jet",
              "A7": "Helicopter", "B1": "Glider", "B2": "Balloon", "B4": "Microlight", "B6": "Drone"}
-KIND_WORDS = set(_CATEGORY.values()) | {"Plane", "Helicopter", "Airliner", "Small plane", "a plane"}
+# Every air kind the map, list, filter and legend know about. "Plane" is the one we use when the
+# feed hasn't said anything more specific. It is still a kind, and it stays on the key.
+CLASSES = ("Small plane", "Airliner", "Big jet", "Fast jet", "Helicopter", "Glider", "Balloon", "Microlight", "Drone", "Plane")
+KIND_WORDS = set(_CATEGORY.values()) | set(CLASSES) | {"a plane"}
 
 _HELI = {"AS50", "AS55", "AS65", "AS32", "EC20", "EC30", "EC35", "EC45", "EC55", "EC75", "H135", "H145", "H160", "H175", "A109", "A119", "A139",
          "A169", "A189", "AW09", "B06", "B105", "B212", "B412", "B429", "B407", "B430", "B505", "S76", "S92", "R22", "R44", "R66", "G2CA", "MD52", "MD60",
          "EH10", "LYNX", "PUMA", "H60", "H64", "CH47", "WLWT", "A1NG", "S61"}
+_HELI_WORDS = ("helicopter", "rotorcraft", "eurocopter", "robinson", "sikorsky")
+_FAST_TYPES = {"EUFI", "F35", "HAWK"}
+_SMALL_TYPES = {"C172", "C152", "PA28", "P28A", "TEX2"}
+_BIG_TYPES = {"A332", "A333", "A339", "A343", "A346", "A359", "A35K", "A388", "B744", "B748", "B772", "B77W", "B77L",
+              "B788", "B789", "B78X", "B763", "A400", "C17", "C130"}
+
+def _cat(a) -> str:
+    return (getattr(a, "category", "") or "").strip().upper()
+
+def _is_heli(a) -> bool:
+    """Rotorcraft, whether the feed said so with a category, a type code, or the description."""
+    if _cat(a) == "A7": return True
+    if a.type in _HELI: return True
+    if a.type in _TYPES and _TYPES[a.type] == "Helicopter": return True
+    blob = f"{a.desc} {a.type}".lower()
+    return any(w in blob for w in _HELI_WORDS)
+
+def _class_of_known(code: str) -> str:
+    if code in _FAST_TYPES: return "Fast jet"
+    if code in _SMALL_TYPES: return "Small plane"
+    if code in _BIG_TYPES: return "Big jet"
+    name = _TYPES.get(code, "").lower()
+    if "fighter" in name: return "Fast jet"
+    if "little plane" in name: return "Small plane"
+    if "jumbo" in name or "dreamliner" in name: return "Big jet"
+    return "Airliner"
+
+def vehicle_class(a) -> str:
+    """Which icon, filter and legend entry this aircraft belongs to. Always one of CLASSES."""
+    if _is_heli(a): return "Helicopter"
+    cat = _cat(a)
+    if cat in _CATEGORY: return _CATEGORY[cat]
+    if a.type in _TYPES: return _class_of_known(a.type)
+    blob = f"{a.desc} {a.type}".lower()
+    if "glider" in blob or "sailplane" in blob: return "Glider"
+    if "balloon" in blob or "airship" in blob or "blimp" in blob: return "Balloon"
+    if "drone" in blob or "unmanned" in blob: return "Drone"
+    if any(w in blob for w in ("microlight", "ultralight", "paraglider", "hang glider")): return "Microlight"
+    if "fighter" in blob: return "Fast jet"
+    if a.type and a.type[0] in "CPDRSGBMTVZ" and len(a.type) <= 4: return "Small plane"
+    return "Plane"
+
+def class_of_label(text: str) -> str:
+    """Map a stored child-facing type name ('Boeing 737', 'Helicopter') back to a class."""
+    raw = (text or "").strip()
+    if raw in CLASSES: return raw
+    for code, name in _TYPES.items():
+        if raw == name or raw == name.split(" (")[0]:
+            return "Helicopter" if name == "Helicopter" else _class_of_known(code)
+    t = raw.lower()
+    if any(w in t for w in _HELI_WORDS): return "Helicopter"
+    if "glider" in t or "sailplane" in t: return "Glider"
+    if "balloon" in t or "airship" in t: return "Balloon"
+    if "drone" in t or "unmanned" in t: return "Drone"
+    if "microlight" in t or "ultralight" in t: return "Microlight"
+    if "fighter" in t or t == "fast jet": return "Fast jet"
+    if "big jet" in t or "jumbo" in t or "dreamliner" in t: return "Big jet"
+    if any(w in t for w in ("airliner", "airbus", "boeing", "embraer")): return "Airliner"
+    if any(w in t for w in ("small plane", "little plane", "cessna", "piper", "propeller")): return "Small plane"
+    if "jet" in t: return "Big jet"
+    return "Plane"
+
+def plural(cls: str) -> str:
+    w = cls.lower()
+    return w if w.endswith("s") else w + "s"
+
+def article(word: str) -> str:
+    return "an" if word[:1].lower() in "aeiou" else "a"
 
 def kind(a) -> str:
     """What sort of flying thing this is, in a child's words. Never a raw code."""
-    if a.type in _HELI: return "Helicopter"
+    if _is_heli(a): return "Helicopter"
     if a.type:
         t = plane_type(a.type, "")
         if t != a.type: return t.split(" (")[0]
-    if a.category in _CATEGORY: return _CATEGORY[a.category]
+    cat = _cat(a)
+    if cat in _CATEGORY: return _CATEGORY[cat]
     if a.type: return "Small plane" if a.type[0] in "CPDRSGBMTVZ" and len(a.type) <= 4 else "Plane"
     return "Plane"
+
+def type_label(a) -> str:
+    """The words under the name: a real type if we have one, otherwise the kind. Never a raw code."""
+    if a.type or a.desc:
+        t = plane_type(a.type or "", a.desc)
+        if t and t not in (a.type, "a plane"): return t
+    return kind(a)
 
 def label_for(a, route=None) -> str:
     """Best child-readable name: airline (adsbdb first, then callsign prefix), else the kind of plane."""

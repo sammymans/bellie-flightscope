@@ -44,7 +44,7 @@ class CardScreen:
         ph = self.app.photos.get(a.hex)
         if ph: s.blit(vscale(ph, pr.w, pr.h), pr)
         else:
-            s.blit(plane_art(pr.w, pr.h, "", names.kind(a) == "Helicopter", radius=0), pr)
+            s.blit(plane_art(pr.w, pr.h, "", names.vehicle_class(a), radius=0), pr)
         c = self.app.photos.credit(a.hex)
         if ph and c: halo_text(s, f"photo: {c}", 11, INK_SOFT, (W - 10, pr.bottom - 8), "bottomright", bold=False)
         self.back.draw(s)
@@ -53,13 +53,13 @@ class CardScreen:
         text(s, fit_text(names.label_for(a, rt), 32, 640, weight="black"), 32, INK, (20, y), "topleft", weight="black")
         text(s, a.flight or "", 15, INK_SOFT, (W - 20, y + 12), "topright", weight="bold")
         y += 40
-        kind = names.plane_type(a.type, a.desc) if a.type else names.kind(a)
+        kind = names.type_label(a)
         text(s, fit_text(f"{kind} ({a.reg or a.hex.upper()})", 17, 640, weight="bold"), 17, INK_SOFT, (20, y), "topleft", weight="bold")
         y += 24
         if rt and (rt.origin or rt.dest):
             frac = self._progress(a, rt)
             if frac is None: route_line(s, names.place(rt.origin), names.place(rt.dest), 24, ROUTE, (20, y), 760)
-            else: journey_line(s, names.place(rt.origin), names.place(rt.dest), frac, 24, ROUTE, (20, y), 760)
+            else: journey_line(s, names.place(rt.origin), names.place(rt.dest), frac, 24, ROUTE, (20, y), 760, names.vehicle_class(a))
         # fact tiles
         tiles = []
         if a.on_ground: tiles.append(("on the ground", "RIGHT NOW", INK, None))
