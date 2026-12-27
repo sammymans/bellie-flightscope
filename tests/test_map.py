@@ -51,7 +51,7 @@ class TestMap(unittest.TestCase):
             self.view = self.app.map = MapScreen(self.app)
 
     def test_default_home_and_chart(self):
-        self.assertEqual(self.view.center, [37.78064, -122.39404])
+        self.assertEqual(self.view.center, [37.75965, -122.42608])
         self.assertEqual(self.view.feed_points()[0], (*self.app.fleet.home, 150))
         self.assertEqual(self.view.to_px(*self.app.fleet.home), (400, 240))
         self.assertIsNotNone(self.chart.image)

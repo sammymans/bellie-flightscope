@@ -8,9 +8,9 @@ CONFIG_PATH = Path(os.environ.get("FLIGHTSCOPE_CONFIG", Path.home() / ".config/f
 
 @dataclass
 class Config:
-    # South Park Commons, 380 Brannan Street, San Francisco
-    home_lat: float = 37.78064
-    home_lon: float = -122.39404
+    # Dolores Park, San Francisco
+    home_lat: float = 37.75965
+    home_lon: float = -122.42608
     fixed_position: bool = False      # use the saved home for map and radar instead of a GPS fix
     fps: int = 20
     # Fallback endpoint for the network feed

@@ -1,6 +1,6 @@
 # First boot on a Raspberry Pi 4B
 
-Start with the Pi, a 32 GB microSD, the Waveshare 4.3-inch 800 × 480 DSI touchscreen and a [Pi 4 USB-C supply](https://www.raspberrypi.com/documentation/computers/getting-started.html#power-supply). Leave the battery HAT, GPS and receiver off for the first test. Flightscope can use Wi-Fi and starts at South Park Commons in San Francisco.
+Start with the Pi, a 32 GB microSD, the Waveshare 4.3-inch 800 × 480 DSI touchscreen and a [Pi 4 USB-C supply](https://www.raspberrypi.com/documentation/computers/getting-started.html#power-supply). Leave the battery HAT, GPS and receiver off for the first test. Flightscope can use Wi-Fi and starts at Dolores Park in San Francisco.
 
 Clone this repository on **your laptop** before deploying:
 
