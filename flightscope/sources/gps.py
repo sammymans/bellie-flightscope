@@ -1,11 +1,28 @@
-"""GPS on the Pi's UART: NMEA straight off /dev/serial0, no gpsd. Tells the map where 'here' is."""
+"""Read NMEA from a USB GPS or the Pi's spare UART, without gpsd."""
 from __future__ import annotations
 import calendar, os, subprocess, threading, time
+from pathlib import Path
 
 try:
     import serial
+    from serial.tools.list_ports import comports
 except ImportError:
-    serial = None
+    serial = comports = None
+
+def _detect_port() -> str | None:
+    # The GT-U7's native USB interface normally appears as a u-blox 7.
+    # Don't open unrelated USB serial devices just to see what they send.
+    for port in comports():
+        if port.vid is None: continue
+        label = (port.description or "").lower()
+        if port.vid == 0x1546 or any(s in label for s in ("gt-u7", "u-blox", "gps", "gnss")):
+            return port.device
+    uart = Path("/dev/serial0")
+    if uart.exists():
+        consoles = Path("/sys/class/tty/console/active").read_text().split()
+        if uart.resolve().name not in consoles:
+            return str(uart)
+    return None
 
 def _deg(v: str, hemi: str) -> float | None:
     """NMEA ddmm.mmmm / dddmm.mmmm -> signed degrees."""
@@ -26,7 +43,8 @@ def _nmea_ok(line: str) -> bool:
 class GpsSource:
     name = "gps"
 
-    def __init__(self, cfg, port="/dev/serial0", baud=9600):
+    def __init__(self, cfg, port=None, baud=9600):
+        self._preferred = port
         self.port, self.baud = port, baud
         self.present = False            # the port opened
         self.talking = False            # sentences are arriving (wired up right)
@@ -48,22 +66,43 @@ class GpsSource:
     def _run(self):
         while not self._stop.is_set():
             try:
+                self.port = self._preferred or _detect_port()
+                if not self.port:
+                    self.error = None
+                    self._stop.wait(3)
+                    continue
                 with serial.Serial(self.port, self.baud, timeout=2) as s:
-                    self.present = True; self.error = None; last = time.time()
+                    self.present = True; self.error = None; last = time.monotonic()
+                    report_at = last + 8
                     while not self._stop.is_set():
                         line = s.readline().decode("ascii", "ignore").strip()
-                        if not line:
-                            if time.time() - last > 10: self.talking = False; self.fix = False
-                            continue
+                        if time.monotonic() - last > 10:
+                            self.talking = self.fix = False
+                            # Check for a newly plugged USB receiver on an idle UART.
+                            if not self._preferred and self.port == "/dev/serial0": break
                         if not line.startswith("$"): continue
-                        last = time.time(); self.talking = True
                         if not _nmea_ok(line): self.bad += 1; continue
+                        if not self.talking:
+                            print(f"gps: receiving NMEA on {self.port}", flush=True)
+                        last = time.monotonic(); self.talking = True
                         self.sentences += 1
+                        had_fix = self.fix
                         try: self._parse(line)
                         except (ValueError, IndexError): self.bad += 1
+                        if self.fix and not had_fix:
+                            print("gps: fix acquired", flush=True)
+                        elif had_fix and not self.fix:
+                            print("gps: fix lost", flush=True)
+                        if not self.fix and last >= report_at:
+                            # Allow remote reception checks without logging any coordinates.
+                            print(f"gps: waiting for a fix, {self.sats} in use, {self.signal_text()}", flush=True)
+                            report_at = last + 60
             except Exception as e:
-                self.present = False; self.talking = False; self.fix = False; self.error = str(e)[:60]
-                self._stop.wait(5)
+                self.error = str(e)[:60]
+            self.present = self.talking = self.fix = False
+            self.sats = 0
+            self._sky.clear()
+            self._stop.wait(3)
 
     def _parse(self, line):
         body = line[1:].split("*")[0]; f = body.split(",")
@@ -87,8 +126,7 @@ class GpsSource:
             except ValueError: pass
 
     def _set_clock(self, hms: str, dmy: str):
-        """The rootfs is read-only, so the saved clock is the same at every boot. With no Wi-Fi (no NTP) set the
-        system clock from the GPS - otherwise logbook catches get the wrong time."""
+        """Use GPS time for satellite predictions when network time is unavailable."""
         if os.path.exists("/run/systemd/timesync/synchronized") or time.time() - self._clock_set_at < 600: return
         try:
             gps = calendar.timegm((2000 + int(dmy[4:6]), int(dmy[2:4]), int(dmy[0:2]), int(hms[0:2]), int(hms[2:4]), int(float(hms[4:]))))
@@ -115,7 +153,7 @@ class GpsSource:
 
     def status(self) -> str:
         if serial is None: return "no pyserial"
-        if not self.present: return "no serial port" if self.error else "opening…"
-        if not self.talking: return "nothing on the wire — check TX/RX"
-        if not self.fix: return f"waiting for a fix · {self.sats} satellites"
+        if not self.present: return "GPS port unavailable" if self.error else "waiting for GPS receiver"
+        if not self.talking: return "waiting for GPS data"
+        if self.here() is None: return f"waiting for a fix · {self.sats} satellites"
         return f"{self.lat:.4f}, {self.lon:.4f} · {self.sats} satellites"
