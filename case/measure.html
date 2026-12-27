@@ -67,18 +67,18 @@ textarea.dump{width:100%;margin-top:12px;font:12.5px var(--mono);min-height:140p
 </style>
 
 <header class="top"><div class="wrap">
-  <div class="hrow"><h1>Flightscope Measurement Sheet</h1><span class="sub">calipers in mm · grey = what the model uses now</span></div>
-  <div class="prog"><span id="pcount">0 / 0</span><div class="bar"><i id="pbar"></i></div><span id="pmust">must-haves 0 / 0</span><span class="sync" id="sync">connecting…</span></div>
+  <div class="hrow"><h1>Flightscope Measurement Sheet</h1><span class="sub">calipers in mm · gray = model default</span></div>
+  <div class="prog"><span id="pcount">0 / 0</span><div class="bar"><i id="pbar"></i></div><span id="pmust">must-haves 0 / 0</span><span class="sync" id="sync" role="status">Saved in this browser</span></div>
 </div></header>
 
 <div class="wrap">
   <div class="intro">
-    <p>Letters on each drawing match the rows beside it. The grey number is what the model assumes today; type what the calipers say (two decimals is plenty). Rows marked <span class="name"><span class="must" style="margin:0">must</span></span> are the ones that decide whether parts fit; the rest just tidy things up.</p>
-    <p>Measure the largest extent of a thing unless the row says otherwise. Values save as you type and I read them back from here, so there's nothing to send.</p>
+    <p>Match the letters on each drawing to the rows beside it. Enter the caliper measurements in millimeters. The gray numbers are the model defaults. Start with rows marked <span class="must" style="margin:0">must</span> to check the fit.</p>
+    <p>Measure each part at its widest point unless the row specifies otherwise. This sheet saves values and notes locally as you type.</p>
   </div>
   <div id="groups"></div>
   <div class="foot">
-    <p>Finished, or done for now? Just say so in the chat and I'll pull these in and regenerate the case. If saving ever shows an error above, <b>Copy as text</b> and paste it to me instead.</p>
+    <p>Use <b>Copy as text</b> to export your measurements. Update the matching dimensions in <code>flightscope_case.py</code> before rebuilding the case.</p>
     <button id="copy" type="button">Copy as text</button>
   </div>
   <textarea class="dump" id="dump" hidden readonly aria-label="Measurements as text"></textarea>
@@ -305,8 +305,19 @@ for (const g of GROUPS) {
 // ---------- state + saving ----------
 const state = {};                       // k -> {value, note}
 const syncEl = document.getElementById('sync');
-let db = null, saving = {}, pending = {}, timers = {};
-function draft(k, v){ try { localStorage.setItem('fs-measure:' + k, JSON.stringify(v)); } catch(e){} }
+function saveDraft(k) {
+  const el = document.getElementById('st_' + k);
+  try {
+    localStorage.setItem('fs-measure:' + k, JSON.stringify(state[k]));
+    el.textContent = 'saved';
+    el.className = 'state ok';
+  } catch {
+    el.textContent = 'unsaved';
+    el.className = 'state';
+    syncEl.textContent = 'Storage unavailable. Use Copy as text.';
+    syncEl.className = 'sync err';
+  }
+}
 function readDraft(k){ try { const s = localStorage.getItem('fs-measure:' + k); return s ? JSON.parse(s) : null; } catch(e){ return null; } }
 
 function paint(k){
@@ -325,26 +336,14 @@ function progress(){
   document.getElementById('pmust').textContent = `must-haves ${m} / ${mt}`;
   for (const g of GROUPS) { const d = g.items.filter(i => state[i.k] && state[i.k].value !== null && state[i.k].value !== undefined && state[i.k].value !== '').length; document.getElementById('cnt_' + g.id).textContent = `${d} / ${g.items.length}`; }
 }
-async function flush(k){
-  if (saving[k]) { pending[k] = true; return; }
-  const st = state[k]; const el = document.getElementById('st_' + k);
-  if (!db) { el.textContent = 'draft'; el.className = 'state'; return; }
-  saving[k] = true; el.textContent = 'saving'; el.className = 'state';
-  try {
-    await db.collection('measurements').doc(k).set({ value: st.value ?? null, note: st.note ?? '', at: new Date().toISOString() });
-    el.textContent = 'saved'; el.className = 'state ok'; syncEl.textContent = 'saved'; syncEl.className = 'sync';
-  } catch (e) {
-    el.textContent = 'not saved'; el.className = 'state'; syncEl.textContent = 'saving failed — use Copy as text'; syncEl.className = 'sync err';
-  }
-  saving[k] = false;
-  if (pending[k]) { pending[k] = false; flush(k); }
-}
 function changed(k){
   const it = all.find(i => i.k === k);
   const raw = document.getElementById('in_' + k).value, note = document.getElementById('note_' + k).value;
   const value = it.text ? raw.trim() : (raw === '' ? null : Number(raw));
-  state[k] = { value, note }; draft(k, state[k]); paint(k); progress();
-  clearTimeout(timers[k]); timers[k] = setTimeout(() => flush(k), 700);
+  state[k] = { value, note };
+  saveDraft(k);
+  paint(k);
+  progress();
 }
 for (const it of all) {
   document.getElementById('in_' + it.k).addEventListener('input', () => changed(it.k));
@@ -364,20 +363,5 @@ document.getElementById('copy').addEventListener('click', async () => {
   setTimeout(() => document.getElementById('copy').textContent = 'Copy as text', 2500);
 });
 
-// ---------- shared store ----------
-(async () => {
-  db = await window.claude?.use?.('db') ?? null;
-  if (!db) { syncEl.textContent = 'not signed in: kept in this browser only'; return; }
-  try {
-    const snap = await db.collection('measurements').get();
-    for (const d of snap.docs) { const b = d.data() || {}; state[d.id] = { value: b.value ?? null, note: b.note ?? '' }; draft(d.id, state[d.id]); }
-    for (const it of all) paint(it.k); progress();
-    syncEl.textContent = snap.empty ? 'connected · nothing saved yet' : `connected · ${snap.size} saved`; syncEl.className = 'sync';
-    db.collection('measurements').onSnapshot(s => {                       // another tab or device typing
-      for (const c of s.docChanges()) { if (c.doc.metadata.hasPendingWrites) continue; const b = c.doc.data() || {}; state[c.doc.id] = { value: b.value ?? null, note: b.note ?? '' }; paint(c.doc.id); }
-      progress();
-    }, () => {});
-  } catch (e) { syncEl.textContent = 'could not load saved values'; syncEl.className = 'sync err'; }
-})();
 })();
 </script>

@@ -3,8 +3,8 @@
 
 hostname: flightscope
 manage_etc_hosts: true
-timezone: Europe/London
-locale: en_GB.UTF-8
+timezone: America/Los_Angeles
+locale: en_US.UTF-8
 
 users:
   - name: pi
@@ -31,8 +31,7 @@ packages:
   - python3-pip
   - python3-venv
   - i2c-tools
-  - gpsd
-  - gpsd-clients
+  - rsync
   - libsdl2-2.0-0
   - libsdl2-image-2.0-0
   - libsdl2-ttf-2.0-0

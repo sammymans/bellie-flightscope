@@ -86,7 +86,7 @@ LOGO_DEPTH, LOGO_SCALE = 0.6, 1.4         # the app's own plane silhouette (ui/s
 LOGO_PLANE = [(0, -11), (2, -7), (2, -2), (11, 3), (11, 5), (2, 3), (2, 7), (5, 10), (5, 11), (0, 10),
               (-5, 11), (-5, 10), (-2, 7), (-2, 3), (-11, 5), (-11, 3), (-2, -2), (-2, -7)]   # screen coords: nose at -y
 GRIP_R, GRIP_PITCH, GRIP_N = 1.0, 8.0, 9   # grip ribs on both side walls : half-round, 1 mm proud, on the vent bars' 8 mm pitch so each rib runs between two vent slots
-LOGO_NAME, LOGO_NAME_SIZE = "", 9.0     # a name in the bottom-right corner of the back, in the app's font (Nunito Black), e.g. "SAM"; "" for none
+LOGO_NAME, LOGO_NAME_SIZE = "", 9.0     # a name in the bottom-right corner of the back, in the app's font (Nunito Black), e.g. "BELLIE"; "" for none
 _HERE = Path(__file__).resolve().parent
 LOGO_FONT = next((str(f) for f in (_HERE / "fonts/Nunito-Black-flat.ttf",) if f.exists()), None)   # Nunito Black with its overlapping outlines merged (fontTools removeOverlaps): the stock TTF makes an invalid solid that wrecks the cut
 
