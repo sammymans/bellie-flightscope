@@ -22,11 +22,11 @@ cd bellie-flightscope
 uv run --python 3.12 --with pygame-ce --with numpy --with skyfield python -m flightscope --windowed
 ```
 
-Home defaults to San Francisco. Pass `--home lat,lon` to start somewhere else, for example `--home 40.7128,-74.0060`. Add `--demo` to preview 12 simulated flights. The app also uses them when neither real feed is available. On Map and Radar, a **blinking green dot** beside **LIVE** means simulated flights. A **steady green dot** means real traffic. Check **Status → Plane feed** for the source.
+Home defaults to Dolores Park in San Francisco. Pass `--home lat,lon` to start somewhere else, for example `--home 40.7128,-74.0060`. Add `--demo` to preview 12 simulated flights. The app also uses them when neither real feed is available. On Map and Radar, a **blinking green dot** beside **LIVE** means simulated flights. A **steady green dot** means real traffic. Check **Status → Plane feed** for the source.
 
 - Tap a plane, then its summary for details.
 - Drag to pan. With a GPS fix, a pulsing blue dot shows your current position. With no GPS, the map stays on home and the button below **+ / −** recenters there without changing zoom.
-- Tap the top-left status to switch views. Hold **Home** there for three seconds to change the startup name or move home from San Francisco.
+- Tap the top-left status to switch views. Hold **Home** there for three seconds to change the startup name or move home from Dolores Park.
 - In **Settings → Map position**, choose **Fix at home** to use a stationary blue ring and recenter on the saved location. Choose **Switch to GPS** to restore GPS positioning.
 - Keyboard shortcuts are **R** for radar, **S** for space, **H** for home and **Q** to quit.
 
