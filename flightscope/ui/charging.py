@@ -1,10 +1,8 @@
-"""Plugged in and left alone: a big battery filling up, readable at a glance by a young child.
-Shown by App after a minute without a touch while the HAT says it's charging; a tap (or unplugging) goes back.
-The screen stays on, dim, while it charges, and is allowed to go dark once it has been full for a while."""
+"""Idle charging display. Tap or disconnect the charger to return."""
 from __future__ import annotations
 import math, time, pygame
 from .widgets import text
-from .kid import PAPER, ORANGE, GREEN, RED
+from .theme import PAPER, ORANGE, GREEN, RED
 
 W, H = 800, 480
 NIGHT, NIGHT2, SOFT = (18, 28, 46), (30, 44, 68), (150, 166, 190)
@@ -65,7 +63,7 @@ class ChargingScreen:
             sc = 1.6 + 0.08 * math.sin((now - self.t0) * 3)               # the bolt breathes gently
             pts = [(body.centerx + x * sc, body.centery + y * sc) for x, y in BOLT]
             pygame.draw.polygon(s, (255, 214, 64), pts); pygame.draw.polygon(s, NIGHT, pts, 5)
-        label = "Full!" if full else (f"{pct}%" if pct is not None else "Charging")
+        label = "Charged" if full else (f"{pct}%" if pct is not None else "Charging")
         text(s, label, 64, PAPER, (W // 2, 360), "center", weight="black")
-        small = "Tap to play" if full else (b.eta_text() if b.eta_text() else "Charging")
+        small = "Tap to return" if full else (b.eta_text() if b.eta_text() else "Charging")
         text(s, small, 20, SOFT, (W // 2, 420), "center", weight="bold")

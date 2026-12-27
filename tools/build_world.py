@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""The whole-world map behind the detailed home map (build_map.py): Natural Earth land, lakes, towns, coastline
-and country borders at three levels of detail, cut into pieces with bounding boxes so the app only draws what
-is on screen; plus world towns, airports and country names for labels. Needs numpy.
+"""Worldwide basemap behind the Bay Area chart: Natural Earth land, lakes, urban areas,
+coastline and borders at three levels of detail, plus city, airport and country labels.
+The app uses bounding boxes to draw only visible features. Requires NumPy.
 
   python3 tools/build_world.py          (reads data/, writes flightscope/data/world.npz + world_labels.json)
 
@@ -110,11 +110,6 @@ def pack(pieces):
     return (np.concatenate(qs) if qs else np.zeros((0, 2), np.int16)), np.array(off, np.int32), np.array(bb, np.float32)
 
 def main():
-    home = json.load(open(OUT / "map.json"))
-    hl, hlo, rad = home["home"][0], home["home"][1], home["radius_nm"]
-    dlat = rad / 60.0; dlon = rad / 60.0 / max(0.2, math.cos(math.radians(hl)))
-    in_home = lambda lat, lon: hl - dlat <= lat <= hl + dlat and hlo - dlon <= lon <= hlo + dlon
-
     land, land_holes = rings(SRC / "ne_10m_land.geojson", holes=True)
     lakes, _ = rings(SRC / "ne_10m_lakes.geojson")
     big_lakes, _ = rings(SRC / "ne_10m_lakes.geojson", keep=lambda p: (p.get("scalerank") or 9) <= 3)
@@ -139,7 +134,7 @@ def main():
     for f in json.load(open(SRC / "ne_10m_populated_places_simple.geojson"))["features"]:
         p = f["properties"]; lon, lat = f["geometry"]["coordinates"]
         pop = int(p.get("pop_max") or 0)
-        if pop >= 100000 and not in_home(lat, lon): places.append({"name": p["name"], "lat": r4(lat), "lon": r4(lon), "pop": pop})
+        if pop >= 100000: places.append({"name": p["name"], "lat": r4(lat), "lon": r4(lon), "pop": pop})
     places.sort(key=lambda p: -p["pop"])
     airports = []
     with open(SRC / "airports.csv", newline="", encoding="utf-8") as fh:
@@ -148,7 +143,6 @@ def main():
             if not (big or med): continue
             try: lat, lon = float(r["latitude_deg"]), float(r["longitude_deg"])
             except ValueError: continue
-            if in_home(lat, lon): continue
             airports.append({"icao": r["icao_code"] or r["ident"], "iata": r["iata_code"], "name": r["name"],
                              "city": (r["municipality"] or "").split(",")[0].strip(), "lat": r4(lat), "lon": r4(lon), "rank": 3 if big else 2})
     countries = []

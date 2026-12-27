@@ -1,80 +1,102 @@
-"""Full-screen plane card: big photo, big words, fact tiles."""
-from __future__ import annotations
+"""Full-screen flight details. Tap anywhere to return to the chart."""
+import math
+
 import pygame
+
 from . import theme as T
+from .aircraft import (YELLOW, NAVY, WHITE, LIGHT, symbol, metric, route_strip,
+                       altitude, speed, MI_PER_NM)
 from .widgets import text, fit_text, vscale
 from .. import names
-from .kid import plane_art, journey_line, Pill, tile, route_line, PAPER, INK, INK_SOFT, CHIP, ORANGE, GREEN
-from .mapview import halo_text, ROUTE
+from ..geo import compass, gc_nm
 
-W, H = 800, 480
 
 class CardScreen:
     def __init__(self, app, hex: str):
-        self.app = app; self.hex = hex
-        self.back = Pill((14, 14, 130, 50), "Map", size=19, icon="back")
-        self._down = None
+        self.app = app
+        self.hex = hex
+        self._down = False
 
     def handle(self, e):
-        if e.type == pygame.KEYDOWN and e.key in (pygame.K_ESCAPE, pygame.K_BACKSPACE): return self.app.pop()
-        if e.type == pygame.MOUSEBUTTONDOWN:
-            self._down = e.pos; self.back.pressed = self.back.hit(e.pos)
-        elif e.type == pygame.MOUSEBUTTONUP:
-            self.back.pressed = False
-            if self._down: self.app.pop()          # anywhere: back to the map
-            self._down = None
+        if e.type == pygame.KEYDOWN and e.key in (pygame.K_ESCAPE, pygame.K_BACKSPACE):
+            self.app.pop()
+        elif e.type == pygame.MOUSEBUTTONDOWN:
+            self._down = True
+        elif e.type == pygame.MOUSEBUTTONUP and self._down:
+            self.app.pop()
+            self._down = False
 
     def update(self, dt):
-        if self.hex not in self.app.fleet.by_hex: self.app.pop()
+        if self.hex not in self.app.fleet.by_hex:
+            self.app.pop()
 
     @staticmethod
     def _progress(a, rt):
         """0 at the origin, 1 at the destination, by distance flown vs distance to go; None if we can't tell."""
         o, d = rt.origin, rt.dest
         if not (o and d and o.get("lat") is not None and d.get("lat") is not None and a.lat is not None): return None
-        from ..geo import gc_nm
         done, togo = gc_nm(o["lat"], o["lon"], a.lat, a.lon), gc_nm(a.lat, a.lon, d["lat"], d["lon"])
         return done / (done + togo) if done + togo > 1 else None
 
+    def _portrait(self, s, a):
+        r = pygame.Rect(20, 82, 290, 250)
+        photo = None if "demo" in a.sources else self.app.photos.get(a.hex)
+        if photo:
+            s.blit(vscale(photo, r.w, r.h), r)
+            credit = self.app.photos.credit(a.hex)
+            if credit:
+                pygame.draw.rect(s, NAVY, (r.x, r.bottom-24, r.w, 24))
+                text(s, fit_text("Photo by " + credit, 12, r.w-16), 12, WHITE, (r.x+8, r.bottom-20))
+            return
+        pygame.draw.rect(s, NAVY, r, border_radius=14)
+        x, y = r.center
+        for radius in (58, 91):
+            pygame.draw.circle(s, T.RULE_STRONG, (x, y), radius, 1)
+        for deg in range(0, 360, 10):
+            dx = math.sin(math.radians(deg))
+            dy = -math.cos(math.radians(deg))
+            if deg % 90 == 0:
+                text(s, compass(deg), 14, LIGHT, (x+dx*106, y+dy*106), "center", bold=True)
+            tick = 8 if deg % 30 == 0 else 4
+            pygame.draw.line(s, LIGHT, (x+dx*91, y+dy*91), (x+dx*(91-tick), y+dy*(91-tick)))
+        track = a.heading()
+        if track is None:
+            text(s, "Track unknown", 15, LIGHT, (x, y), "center", bold=True)
+        else:
+            icon = symbol(round(track), 88, YELLOW, names.kind(a) == "Helicopter")
+            s.blit(icon, icon.get_rect(center=r.center))
+
     def draw(self, s):
-        s.fill(PAPER)
         a = self.app.fleet.by_hex.get(self.hex)
         if a is None: return
-        pr = pygame.Rect(0, 0, W, 230)
-        ph = self.app.photos.get(a.hex)
-        if ph: s.blit(vscale(ph, pr.w, pr.h), pr)
-        else:
-            s.blit(plane_art(pr.w, pr.h, "", names.kind(a) == "Helicopter", radius=0), pr)
-        c = self.app.photos.credit(a.hex)
-        if ph and c: halo_text(s, f"photo: {c}", 11, INK_SOFT, (W - 10, pr.bottom - 8), "bottomright", bold=False)
-        self.back.draw(s)
-        rt = names.plausible_route(a, self.app.routes.get(a.flight, (a.lat, a.lon), urgent=True))
-        y = pr.bottom + 8
-        text(s, fit_text(names.label_for(a, rt), 32, 640, weight="black"), 32, INK, (20, y), "topleft", weight="black")
-        text(s, a.flight or "", 15, INK_SOFT, (W - 20, y + 12), "topright", weight="bold")
-        y += 40
+        s.fill(T.GROUND)
+        rt = self.app.map.route_for(a)
+        pygame.draw.rect(s, T.RULE_STRONG if self._down else NAVY, (20, 16, 106, 48), border_radius=10)
+        pygame.draw.lines(s, WHITE, False, [(46, 32), (38, 40), (46, 48)], 3)
+        text(s, "Radar" if self.app.map.radar else "Map", 18, WHITE, (60, 40), "midleft", bold=True)
+        text(s, fit_text(a.label, 32, 232, weight="black"), 32, YELLOW, (150, 40), "midleft", weight="black")
+        carrier = fit_text(names.label_for(a, rt), 23, 380, weight="extrabold")
+        text(s, carrier, 23, WHITE, (776, 40), "midright", weight="extrabold")
+        self._portrait(s, a)
+        pygame.draw.rect(s, NAVY, (324, 82, 456, 250), border_radius=14)
         kind = names.plane_type(a.type, a.desc) if a.type else names.kind(a)
-        text(s, fit_text(f"{kind} ({a.reg or a.hex.upper()})", 17, 640, weight="bold"), 17, INK_SOFT, (20, y), "topleft", weight="bold")
-        y += 24
+        ident = a.reg or a.hex.upper()
+        desc = fit_text(f"{kind}  ·  {ident}", 19, 422, bold=True)
+        text(s, desc, 19, WHITE, (552, 116), "center", bold=True)
+        pygame.draw.line(s, T.RULE_STRONG, (348, 149), (756, 149))
         if rt and (rt.origin or rt.dest):
-            frac = self._progress(a, rt)
-            if frac is None: route_line(s, names.place(rt.origin), names.place(rt.dest), 24, ROUTE, (20, y), 760)
-            else: journey_line(s, names.place(rt.origin), names.place(rt.dest), frac, 24, ROUTE, (20, y), 760)
-        # fact tiles
-        tiles = []
-        if a.on_ground: tiles.append(("on the ground", "RIGHT NOW", INK, None))
+            route_strip(s, rt, (552, 204), 378, self._progress(a, rt))
+            times = "   ·   ".join(t for t in names.flight_times(a, rt) if t)
+            text(s, fit_text(times, 15, 422, bold=True), 15, LIGHT, (552, 282), "center", bold=True)
         else:
-            if a.alt is not None:
-                icon = "up" if (a.vr or 0) > 300 else "down" if (a.vr or 0) < -300 else None
-                tiles.append((f"{a.alt:,} ft", "HOW HIGH", GREEN if icon == "up" else ORANGE if icon == "down" else INK, icon))
-            if a.gs: tiles.append((f"{a.gs * 1.151:.0f} mph", "HOW FAST", INK, None))
-        ago, eta = names.flight_times(a, rt)
-        if ago: tiles.append((ago.replace("took off about ", "").replace(" ago", ""), "TOOK OFF", INK, None) if ago.startswith("took") else ("just now", "TOOK OFF", INK, None))
-        if eta: tiles.append((eta.replace("lands in about ", ""), "LANDS IN", ROUTE, None) if eta.startswith("lands") else ("now!", "LANDING", ROUTE, None))
-        if a.dst is not None and len(tiles) < 4: tiles.append((f"{a.dst:.0f} miles", "FROM HOME", INK, None))
-        n = len(tiles)
-        if n:
-            gap, tw = 14, min(190, (W - 40 - 14 * (n - 1)) // n)
-            x = (W - (tw * n + gap * (n - 1))) // 2
-            for big, cap, col, icon in tiles:
-                tile(s, (x, 350, tw, 104), big, cap, col, icon); x += tw + gap
+            text(s, "Route unavailable", 20, WHITE, (552, 202), "center", bold=True)
+            if a.lat is not None:
+                text(s, f"{a.lat:.4f}°  {a.lon:.4f}°", 16, LIGHT, (552, 245), "center", bold=True)
+        hdg = a.heading()
+        fields = [("ALTITUDE", altitude(a)), ("GROUND SPEED", speed(a)),
+                  ("TRACK", f"{round(hdg)%360:03}° {compass(hdg)}" if hdg is not None else "—"),
+                  ("FROM HOME", f"{a.dst * MI_PER_NM:.1f} mi {compass(a.dir)}" if a.dst is not None else "—")]
+        for i, (label, value) in enumerate(fields):
+            x = 20 + i*193
+            pygame.draw.rect(s, NAVY, (x, 348, 181, 112), border_radius=14)
+            metric(s, x+90, 404, label, value)

@@ -44,7 +44,7 @@ class RouteCache:
 
     def get(self, callsign: str, pos=None, urgent=False) -> Route | None:
         """Cached route or None. pos (lat, lon) of the plane lets a lookup pick the right leg of a multi-stop route;
-        without it this only reads the cache. urgent: the plane he's looking at - ask before the rest."""
+        without it this only reads the cache. Prioritize the selected flight when urgent."""
         cs = (callsign or "").strip().upper()
         if not cs or len(cs) < 4 or not cs[:3].isalpha(): return None
         if cs in self._mem: return self._mem[cs]

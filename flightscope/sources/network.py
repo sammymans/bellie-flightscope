@@ -41,7 +41,7 @@ class NetworkSource:
     @property
     def ok(self) -> bool:
         """Data is fresh enough to trust; a single failed poll doesn't flip this."""
-        return time.time() - self.stamp < 75
+        return self.stamp > 0 and self.fails < 2 and time.time() - self.stamp < 75
 
     def _points(self):
         return self.points() or [(self.cfg.home_lat, self.cfg.home_lon, int(self.cfg.net_radius_nm))]
@@ -98,7 +98,7 @@ class NetworkSource:
             if not asked: wait = max(30.0, min(self._parked.values()) - time.time())
             until = t0 + max(0.2, wait)
             while not self._stop.wait(min(0.5, max(0.0, until - time.time()))) and time.time() < until:
-                if asked and time.time() - t0 > 2.0 and self._moved(self._points()): break     # he scrolled somewhere new
+                if asked and time.time() - t0 > 2.0 and self._moved(self._points()): break     # view changed
 
     def snapshot(self) -> list[dict]:
         with self.lock:

@@ -2,7 +2,7 @@
 the UI asks get() every frame and receives a Surface once one exists. A failed fetch waits a few minutes;
 only the last few photos stay decoded in memory."""
 from __future__ import annotations
-import io, json, queue, threading, time, urllib.request
+import json, queue, threading, time, urllib.request
 from pathlib import Path
 from . import offline
 import pygame

@@ -56,18 +56,11 @@ class Aircraft:
     def label(self) -> str:
         return self.flight or self.reg or self.hex.upper()
 
-    @property
-    def alt_text(self) -> str:
-        if self.on_ground: return "GND"
-        if self.alt is None: return "----"
-        return f"FL{self.alt//100:03d}" if self.alt >= 18000 else f"{self.alt:,} ft"
-
 class Fleet:
     """Merges snapshots from any number of sources into one live picture."""
     def __init__(self, home_lat: float, home_lon: float):
         self.home = (home_lat, home_lon)
         self.by_hex: dict[str, Aircraft] = {}
-        self.new_hexes: set[str] = set()
 
     def set_home(self, lat, lon):
         self.home = (lat, lon)
@@ -87,7 +80,6 @@ class Fleet:
             if a is None:
                 a = Aircraft(hex=h, first_seen=now)
                 self.by_hex[h] = a
-                self.new_hexes.add(h)
             a.sources.add(source)
             a.last_seen = now - float(r.get("seen", 0) or 0)
             if r.get("flight"): a.flight = r["flight"].strip()
@@ -121,10 +113,3 @@ class Fleet:
 
     def positioned(self) -> list[Aircraft]:
         return [a for a in self.by_hex.values() if a.lat is not None]
-
-    def by_distance(self) -> list[Aircraft]:
-        return sorted(self.positioned(), key=lambda a: a.dst if a.dst is not None else 9e9)
-
-    def take_new(self) -> set[str]:
-        n, self.new_hexes = self.new_hexes, set()
-        return n
