@@ -239,6 +239,7 @@ class TestMap(unittest.TestCase):
         self.assertFalse(overlay.get_bounding_rect())
 
     def test_pan_before_fix_and_recenter_while_waiting(self):
+        self.app.gps.present = True
         self.view.pan_px(80, 0)
         dragged = self.view.center.copy()
         self.app.gps.here = lambda: (37.76, -122.42)
@@ -299,6 +300,7 @@ class TestMap(unittest.TestCase):
         # Feed a fix directly, without opening the Pi serial port.
         gps = self.app.gps = GpsSource.__new__(GpsSource)
         gps.hdop = None
+        gps.present = True
         gps._parse("$GPRMC,120000,A,3740.000,N,12210.000,W,0,0")
         home = self.app.fleet.home
         self.view.zoom = 62
@@ -321,15 +323,18 @@ class TestMap(unittest.TestCase):
                     self.assertEqual(self.app.fleet.home, home)
             self.view.toggle_radar()
 
-    def test_recenter_without_gps_keeps_view_and_dismisses_menu(self):
+    def test_recenter_without_gps_returns_home_and_dismisses_menu(self):
         self.app.cfg.home_lat, self.app.cfg.home_lon = 40.7, -74.0
         self.view.zoom = 18
-        before = self.view.center.copy()
+        self.view.pan_px(80, 0)
         self.view.tap(self.view.status_rect.center)
         self.view.tap(self.view.controls["recenter"].center)
         self.assertFalse(self.view.menu_until)
-        self.assertEqual(self.view.center, before)
+        self.assertEqual(tuple(self.view.center), (40.7, -74.0))
         self.assertEqual(self.view.zoom, 18)
+        overlay = pygame.Surface((800, 480), pygame.SRCALPHA)
+        self.view._draw_location(overlay, [])
+        self.assertFalse(overlay.get_bounding_rect())
 
     def test_space_opens_from_either_mode_without_moving_the_map(self):
         with patch.object(self.view.orbits, "update") as update:
