@@ -2,6 +2,8 @@
 
 My friend Bellie used to fly for work and loves all things aerospace. For Christmas I'm building her a handheld tracker so she can look up at a plane, tap it on the map and see where it's going.
 
+![The handheld device](docs/images/device.jpg)
+
 ![Example flight from San Francisco to Chicago selected over the Bay Area](docs/images/map.png)
 
 The dotted line points toward the destination when the route is known. Switch to **Radar** to see the same flight on a green scope, or **Space** to find out when the ISS, Hubble and other satellites will pass overhead.
