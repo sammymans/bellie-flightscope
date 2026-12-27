@@ -1,10 +1,9 @@
-"""Setup: the grown-ups' screen, reached by holding Home for three seconds.
-Status · Wi-Fi · Settings · Power. Plain rows, big targets, nothing destructive without a second tap."""
+"""Device status, Wi-Fi, settings and power. Hold Home for three seconds to open."""
 from __future__ import annotations
 import time, pygame
 from . import theme as T
-from .widgets import text, fit_text
-from .kid import Pill, draw_icon, PAPER, INK, INK_SOFT, CHIP, OUTLINE, ORANGE, GREEN, RED, SHADOW
+from .widgets import Pill, text, fit_text
+from .theme import PAPER, INK, INK_SOFT, CHIP, OUTLINE, ORANGE, GREEN, RED, SHADOW
 from .keyboard import KeyboardScreen
 from .. import config as C
 from .. import system as S, offline
@@ -77,12 +76,11 @@ class AdminScreen:
             self._scanned = True; self.scan_job = S.Job(S.wifi_scan, True)
 
     # ---------- shared drawing ----------
-    def _button(self, s, rect, label, fn, fill=PAPER, color=INK, size=16, icon=None):
+    def _button(self, s, rect, label, fn, fill=PAPER, color=INK, size=16):
         r = pygame.Rect(rect)
         pygame.draw.rect(s, SHADOW, r.move(0, 3), border_radius=r.h // 2)
         pygame.draw.rect(s, fill, r, border_radius=r.h // 2); pygame.draw.rect(s, OUTLINE if fill == PAPER else fill, r, 2, border_radius=r.h // 2)
-        if icon: draw_icon(s, icon, r.center, color)
-        else: text(s, label, size, color, r.center, "center", weight="extrabold")
+        text(s, label, size, color, r.center, "center", weight="extrabold")
         self.hits.append((r.inflate(6, 6), fn))
         return r
 
@@ -100,7 +98,7 @@ class AdminScreen:
         text(s, fit_text(str(value), 18, vw, weight="extrabold"), 18, value_col, (250, r.centery), "midleft", weight="extrabold")
         return r.bottom
 
-    def _stepper(self, attr, lo, hi, step, after=None, fmt=None):
+    def _stepper(self, attr, lo, hi, step, after=None):
         def make(d):
             def fn():
                 v = getattr(self.cfg, attr); v = type(v)(max(lo, min(hi, v + d)))
@@ -129,14 +127,16 @@ class AdminScreen:
         st = self.status; app = self.app; b = app.battery; net = app.net
         feed = "OK" if net.ok else (net.error or "no data yet")
         age = f"{time.time() - net.stamp:.0f} s ago" if net.stamp else ""
-        if offline.on:
+        if app.mode == "demo":
+            feed = "Simulated flights"
+        elif offline.on or app.mode == "antenna":
             heard = app.fleet.positioned()
-            feed = f"Antenna only  ·  {len(heard)} plane{'' if len(heard) == 1 else 's'}" + (f", out to {max(a.dst for a in heard):.0f} NM" if heard else "")
+            feed = f"Antenna  ·  {len(heard)} plane{'' if len(heard) == 1 else 's'}" + (f", out to {max(a.dst for a in heard):.0f} NM" if heard else "")
         flip = [("Wi-Fi feed" if offline.on else "Antenna only", lambda: app.antenna_only(not offline.on), ORANGE if offline.on else PAPER, PAPER if offline.on else INK, 150)] if app.sleeper else []
         rows = [("Name", st.get("host", "…"), None),
                 ("Wi-Fi", (st.get("ssid") or "not connected") + (f"  ·  {st.get('signal', 0)}%" if st.get("ssid") else ""), None),
                 ("IP address", st.get("ip") or "—", None),
-                ("Plane feed", f"{feed}" + (f"  ·  {age}" if net.ok else ""), ORANGE if offline.on else GREEN if net.ok else RED, flip),
+                ("Plane feed", f"{feed}" + (f"  ·  {age}" if net.ok else ""), ORANGE if app.mode == "demo" else GREEN if app.mode in ("wifi", "antenna") else RED, flip),
                 ("Antenna", ("not fitted" if not app.local.present else f"readsb {st.get('readsb', '?')}" + ("  ·  hearing planes" if app.local.ok else "")), None),
                 ("Planes on map", str(len(app.fleet.positioned())), None),
                 ("GPS", app.gps.status(), GREEN if app.gps.fix else None),
@@ -144,7 +144,6 @@ class AdminScreen:
                 ("Battery", (f"{b.percent}%  ·  {b.volts:.2f} V  ·  {b.state}" + (f"  ·  {b.eta_text()}" if b.eta_text() else "")) if b.cells else ("HAT found, no cells" if b.present else "no UPS HAT"), None),
                 ("CPU", f"{st['temp']:.0f} °C" if st.get("temp") else "—", None),
                 ("Up for", hms(st.get("uptime", 0)), None),
-                ("Logbook", f"{len(app.logbook.by_hex)} planes", None),
                 ("Software", f"{self.cfg.app_name} {self.cfg.app_version}", None)]
         for label, value, col, *acts in rows: y = self._row(s, y, label, value, acts[0] if acts else (), value_col=col or INK)
         return y
@@ -202,20 +201,26 @@ class AdminScreen:
         def set_home():
             c = app.map.center; cfg.home_lat, cfg.home_lon = round(c[0], 4), round(c[1], 4); C.save(cfg)
             app.fleet.set_home(cfg.home_lat, cfg.home_lon); self.toast("Home moved to the middle of the map")
-        y = self._row(s, y, "Name", cfg.owner or "(none)", [("Edit", self._edit("owner", "Whose planes?", hint="Name"), PAPER, INK, 90)])
+        y = self._row(s, y, "Name", cfg.owner or "(none)", [("Edit", self._edit("owner", "Startup name", hint="Name"), PAPER, INK, 90)])
         def set_home_gps():
             h = app.gps.here()
             if not h: return self.toast("No GPS fix yet")
             cfg.home_lat, cfg.home_lon = round(h[0], 4), round(h[1], 4); C.save(cfg); app.fleet.set_home(cfg.home_lat, cfg.home_lon); self.toast("Home set from GPS")
-        home_acts = [("Use map centre", set_home, PAPER, INK, 170)]
+        home_acts = [("Use map center", set_home, PAPER, INK, 170)]
         if app.gps.fix: home_acts.insert(0, ("Use GPS", set_home_gps, GREEN, PAPER, 110))
         y = self._row(s, y, "Home", f"{cfg.home_lat:.4f}, {cfg.home_lon:.4f}", home_acts, sub="pan the map first, then tap")
-        y = self._row(s, y, "Map at start", f"{cfg.start_zoom_nm:.0f} miles across", self._stepper("start_zoom_nm", 8.0, 200.0, 4.0))
+        def toggle_position():
+            cfg.fixed_position = not cfg.fixed_position
+            C.save(cfg)
+            app.map.recenter()
+        y = self._row(s, y, "Map position", "Fixed at home" if cfg.fixed_position else "GPS",
+                      [("Switch to GPS" if cfg.fixed_position else "Fix at home", toggle_position, PAPER, INK, 170)])
+        y = self._row(s, y, "Map at start", f"{cfg.start_zoom_nm:.0f} NM across", self._stepper("start_zoom_nm", 8.0, 200.0, 4.0))
         y = self._row(s, y, "Brightness", f"{int(cfg.brightness / 255 * 100)}%", self._stepper("brightness", 30, 255, 25, after=lambda: app.backlight and app.backlight.apply()))
         y = self._row(s, y, "Dim after", f"{cfg.dim_after_s:.0f} s" if cfg.dim_after_s > 0 else "never", self._stepper("dim_after_s", 0.0, 600.0, 10.0))
         y = self._row(s, y, "Screen off after", f"{cfg.off_after_s:.0f} s" if cfg.off_after_s > 0 else "never", self._stepper("off_after_s", 0.0, 1800.0, 30.0))
         y = self._row(s, y, "Dimmed level", f"{int(cfg.dim_level / 255 * 100)}%", self._stepper("dim_level", 10, 200, 10))
-        y = self._row(s, y, "Plane feed radius", f"{cfg.net_radius_nm} miles", self._stepper("net_radius_nm", 50, 250, 25))
+        y = self._row(s, y, "Plane feed radius", f"{cfg.net_radius_nm} NM", self._stepper("net_radius_nm", 150, 250, 25))
         y = self._row(s, y, "Photo contact", cfg.photo_contact or "(off)", [("Edit", self._edit("photo_contact", "Contact for plane photos", hint="mailto:you@example.com"), PAPER, INK, 90)])
         y = self._row(s, y, "Battery size", f"{cfg.battery_mah} mAh", self._stepper("battery_mah", 2000, 20000, 500))
         return y
@@ -237,15 +242,15 @@ class AdminScreen:
             eta = b.eta_text()
             if eta: text(s, eta.capitalize(), 20, INK, (bx, by + 94), "topleft", weight="extrabold")
         elif b.present:
-            text(s, "UPS HAT found, but no battery on it", 22, INK, box.center, "center", weight="extrabold")
+            text(s, "UPS HAT detected without batteries", 22, INK, box.center, "center", weight="extrabold")
         else:
-            text(s, "No UPS HAT — running from the mains", 22, INK, box.center, "center", weight="extrabold")
+            text(s, "No UPS HAT detected", 22, INK, box.center, "center", weight="extrabold")
         y = box.bottom + 24
         self._button(s, (30, y, 230, 54), "Restart app", S.restart_app, PAPER, INK, 17)
         self._confirm_btn(s, (285, y, 230, 54), "Reboot", S.reboot, ORANGE)
         self._confirm_btn(s, (540, y, 230, 54), "Shut down", S.poweroff, RED)
         y += 74
-        text(s, "Shut down before charging overnight, or it'll happily run all night.", 14, INK_SOFT, (W / 2, y + 10), "center", weight="bold")
+        text(s, "Shut down before disconnecting power.", 14, INK_SOFT, (W / 2, y + 10), "center", weight="bold")
         return y + 30
 
     # ---------- draw ----------

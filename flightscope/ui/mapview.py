@@ -1,54 +1,46 @@
-"""The main screen: a map with planes on it. Drag to move, pinch or +/- to zoom,
-tap a plane to see where it came from and where it's going, FOLLOW to ride along."""
+"""Touch map with a cached basemap, live aircraft and a tap-to-inspect panel."""
 from __future__ import annotations
-import json, math, threading, time
-from pathlib import Path
+from functools import lru_cache
+import math, threading, time
 import pygame
 from . import theme as T
-from .widgets import text, fit_text, vscale
+from .aircraft import (YELLOW, AMBER, SELECTED, NAVY, WHITE, LIGHT, symbol,
+                       airport_name, route_strip, metric, altitude, speed,
+                       direction_summary, distance_from_home)
+from .chart import BayChart
+from . import radar
+from .space import SpaceScreen, satellite
+from .widgets import text, fit_text
+from ..sources.orbits import Orbits
 from ..geo import nm_xy
 from .. import names
+from ..routes import Route
 from ..touch import PINCH
 from ..world import World, lod_for
-from .kid import plane_art, Pill, Round, chip, chip_pair, draw_icon, pulse, route_line, ORANGE, GREEN, BLUE, RED, CHIP, OUTLINE
 
-MAP_PATH = Path(__file__).resolve().parent.parent / "data" / "map.json"
 W, H = 800, 480
-ZOOM_MIN, ZOOM_MAX, ZOOM_START, ZOOM_STEP = 5.0, 6000.0, 36.0, 1.6    # NM across the screen (6000: half the world)
+ZOOM_MIN, ZOOM_MAX, ZOOM_STEP = 5.0, 6000.0, 1.6    # NM across the screen
 LAYER_W, LAYER_H = 2400, 1440
-CARD_H = 160
-HIT = 48
+CARD_H, HIT = 102, 30
+SEA, LAND, URBAN = (86, 117, 148), (162, 165, 139), (166, 166, 159)
+COAST, BORDER = (71, 99, 126), (114, 117, 109)
+TOWN, PAPER = (27, 35, 41), WHITE
+HOME, ROUTE = (33, 127, 249), (150, 80, 0)
+CREDIT = "OpenFreeMap  © OpenMapTiles  Data from OpenStreetMap"
 
-SEA, LAND, URBAN, RIVER, COAST = (176, 212, 236), (238, 241, 228), (230, 232, 220), (146, 190, 224), (110, 150, 180)
-INK, INK_SOFT, PAPER = (28, 38, 48), (98, 112, 126), (252, 252, 250)
-RUNWAY, AIRPORT, TOWN = (90, 96, 104), (70, 80, 92), (98, 112, 126)
-HOME, ROUTE = (36, 120, 220), (150, 80, 0)
-BORDER, COUNTRY = (196, 170, 200), (150, 120, 160)
 
-PLANE = [(0, -11), (2, -7), (2, -2), (11, 3), (11, 5), (2, 3), (2, 7), (5, 10), (5, 11), (0, 10),
-         (-5, 11), (-5, 10), (-2, 7), (-2, 3), (-11, 5), (-11, 3), (-2, -2), (-2, -7)]
+@lru_cache(maxsize=768)
+def label_surf(txt, size, color, bold=True, halo=PAPER):
+    font = T.font(size, bold)
+    base = font.render(txt, True, halo)
+    base.set_alpha(160)
+    w, h = base.get_size()
+    s = pygame.Surface((w + 4, h + 4), pygame.SRCALPHA)
+    for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+        s.blit(base, (2 + dx, 2 + dy))
+    s.blit(font.render(txt, True, color), (2, 2))
+    return s
 
-_LABELS: dict[tuple, pygame.Surface] = {}
-def label_surf(txt, size, color, bold=True, halo=PAPER) -> pygame.Surface:
-    """Text with a halo, rendered once and cached."""
-    key = (txt, size, color, bold, halo)
-    if key not in _LABELS:
-        f = T.font(size, bold)
-        base = f.render(txt, True, halo); w, h = base.get_size()
-        s = pygame.Surface((w + 4, h + 4), pygame.SRCALPHA)
-        for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, 1), (-1, 1), (1, -1)):
-            s.blit(base, (2 + dx, 2 + dy))
-        s.blit(f.render(txt, True, color), (2, 2))
-        _LABELS[key] = s
-    return _LABELS[key]
-
-def place(s, img, placed, cands) -> bool:
-    """Blit img at the first candidate (anchor, pos) that doesn't collide with placed rects."""
-    for anchor, pos in cands:
-        r = img.get_rect(**{anchor: pos})
-        if not any(r.colliderect(p) for p in placed):
-            placed.append(r); s.blit(img, r); return True
-    return False
 
 def halo_text(s, txt, size, color, pos, anchor="topleft", bold=True, halo=PAPER):
     img = label_surf(txt, size, color, bold, halo)
@@ -58,32 +50,35 @@ class MapScreen:
     def __init__(self, app):
         self.app = app; self.cfg = app.cfg
         self.center = [self.cfg.home_lat, self.cfg.home_lon]
-        self.zoom = float(self.cfg.start_zoom_nm or ZOOM_START)
+        self._center_on_fix = not self.cfg.fixed_position
+        self.zoom = self.start_zoom()
         self.selected: str | None = None
-        self.follow = False
-        self.map = self._load_map(); self.world = World()
+        self._local_key = self._local_route = None
+        self._local_until = 0
+        self.chart = BayChart()
+        self.world = World()
         self._labels = ([], [], [])             # (airports, places, countries) worth labelling in the current layer
         self._layer = None; self._layer_center = None; self._layer_zoom = None; self._layer_world = False
         self._building = False; self._built = None      # a new layer drawn in the background, waiting to be swapped in
         self._down = None; self._dragging = False; self._last = None
         self._pinch = None                  # (zoom at start, last centre)
-        self.b_plus = Round(W - 46, 64, 32, "", icon="plus")          # rail ends above the card (top at H - CARD_H)
-        self.b_minus = Round(W - 46, 136, 32, "", icon="minus")
-        self.b_home = Round(W - 46, 208, 32, "", icon="home")
-        self.b_gps = Round(W - 46, 280, 32, "", icon="locate"); self.b_gps.color = BLUE
-        self.b_book = Round(46, 46, 32, "", icon="star")
-        self.card_rect = pygame.Rect(0, H - CARD_H, W, CARD_H)
-        self.b_follow = Pill((W - 178, H - CARD_H + 22, 164, 54), "FOLLOW", ORANGE, (255, 255, 255), 19)
-        self.b_log = Pill((W - 178, H - CARD_H + 88, 164, 54), "LOG", size=18, icon="plus")
-        self.b_close = Round(W - 30, H - CARD_H + 2, 22, "", icon="close")
-        self._pressed = None; self._hold = None      # time the home button went down (hold 3 s -> setup)
-        self._ripple = None                 # (x, y, t) for tap feedback
-        self._trail = pygame.Surface((W, H), pygame.SRCALPHA)
-        self._empty_since = time.time() - 10; self._found = None
-        self._anim = None                       # (t0, centre0, zoom0, centre1, zoom1) while gliding
-        self._party = None                      # (t0, x, y, particles) after a catch    # 'Looking for planes' banner: shown from the start
+        self.controls = {"plus": pygame.Rect(W - 62, 14, 48, 48),
+                         "minus": pygame.Rect(W - 62, 62, 48, 48),
+                         "recenter": pygame.Rect(W - 62, 120, 48, 48)}
+        self.status_rect = pygame.Rect(10, 10, 96, 48)
+        self.menu_until = 0
+        self.radar = None
+        self.orbits = Orbits(self.cfg)
+        self.card_rect = pygame.Rect(10, H - CARD_H, W - 20, CARD_H - 10)
+        self.close_rect = pygame.Rect(self.card_rect.right - 56, self.card_rect.y, 56, self.card_rect.h)
+        self._pressed = self._hold = self._anim = None
+        self._targets = []
+        self._credit = T.font(11, True).render(CREDIT, True, WHITE)
 
     # ---------- geometry ----------
+    def start_zoom(self):
+        return max(ZOOM_MIN, min(ZOOM_MAX, float(self.cfg.start_zoom_nm)))
+
     @property
     def k(self): return W / self.zoom
 
@@ -97,6 +92,7 @@ class MapScreen:
         return (self.center[0] + dy_nm / 60.0, self.center[1] + dx_nm / 60.0 / max(0.2, math.cos(math.radians(self.center[0]))))
 
     def pan_px(self, dx, dy):
+        if dx or dy: self._center_on_fix = False
         self.center[1] -= dx / self.k / 60.0 / max(0.2, math.cos(math.radians(self.center[0])))
         self.center[1] = (self.center[1] + 540.0) % 360.0 - 180.0          # round the world and back
         self.center[0] = max(-72.0, min(72.0, self.center[0] + dy / self.k / 60.0))
@@ -116,22 +112,13 @@ class MapScreen:
         self.set_zoom_about(self.zoom * f, px)
 
     # ---------- map layer ----------
-    def _load_map(self):
-        try: m = json.load(open(MAP_PATH))
-        except Exception: m = {}
-        for key in ("land", "lakes", "urban", "coast", "rivers"):
-            m.setdefault(key, [])
-            m[key] = [(p, (min(q[0] for q in p), max(q[0] for q in p), min(q[1] for q in p), max(q[1] for q in p))) for p in m[key]]
-        for key in ("airports", "runways", "places"): m.setdefault(key, [])
-        if "home" in m:                                   # the detailed map's own box (build_map.py's clip)
-            hl, hlo = m["home"]; r = m.get("radius_nm", 220)
-            dlat = r / 60.0; dlon = r / 60.0 / max(0.2, math.cos(math.radians(hl)))
-            m["box"] = (hl - dlat, hl + dlat, hlo - dlon, hlo + dlon)
-        return m
-
     def feed_points(self):
         """Where the internet feed should look: the view. Wide views get a grid of 250 NM circles, centre first."""
-        c = self.center; hw, hh = self.zoom / 2, self.zoom * H / W / 2; need = math.hypot(hw, hh)
+        c = self.center
+        # Feed requests span at least 150 NM. Keep precise GPS coordinates on the Pi.
+        if self.app.gps.lat is not None:
+            c = (round(c[0], 1), round(c[1], 1))
+        hw, hh = self.zoom / 2, self.zoom * H / W / 2; need = math.hypot(hw, hh)
         if need <= 150: return [(c[0], c[1], max(150, int(self.cfg.net_radius_nm)))]
         if need <= 250: return [(c[0], c[1], 250)]
         step = 350.0
@@ -172,47 +159,24 @@ class MapScreen:
         half_lat = LAYER_H / 2 / k / 60 + 0.05
         half_lon = LAYER_W / 2 / k / 60 / max(0.2, math.cos(math.radians(c[0]))) + 0.05
         dl = lambda lo: (lo - c[1] + 540) % 360 - 180
-        vis = lambda bb: not (bb[1] < c[0] - half_lat or bb[0] > c[0] + half_lat or dl(bb[3]) < -half_lon or dl(bb[2]) > half_lon)
         to_px = lambda la, lo: self.to_px(la, lo, c, org, k)
-        P = lambda pts: [to_px(la, lo) for la, lo in pts]
         wd, lod = self.world, lod_for(z)
         if ready:                                                   # the whole world, simplified for this zoom
             wd.draw(s, "land", lod, c, org, k, LAND)
             if lod == "f" and z <= 110: wd.draw(s, "urban", lod, c, org, k, URBAN)
             wd.draw(s, "lakes", lod, c, org, k, SEA)
             wd.draw(s, "coast", lod, c, org, k, COAST, lines=True, width=2 if z <= 1200 else 1)
-        box = self.map.get("box")
-        if z <= 250 and box and vis((box[0], box[1], box[2], box[3])):   # home: the detailed map over the top
-            (bx0, by0), (bx1, by1) = to_px(box[1], box[2]), to_px(box[0], box[3])
-            if ready: s.fill(SEA, pygame.Rect(int(bx0), int(by0), int(bx1 - bx0) + 1, int(by1 - by0) + 1))
-            for pts, bb in self.map["land"]:
-                if vis(bb) and len(pts) > 2: pygame.draw.polygon(s, LAND, P(pts))
-            if z <= 110:
-                for pts, bb in self.map["urban"]:
-                    if vis(bb) and len(pts) > 2: pygame.draw.polygon(s, URBAN, P(pts))
-            for pts, bb in self.map["lakes"]:
-                if vis(bb) and len(pts) > 2: pygame.draw.polygon(s, SEA, P(pts))
-            if z <= 60:
-                for pts, bb in self.map["rivers"]:
-                    if vis(bb): pygame.draw.lines(s, RIVER, False, P(pts), 2)
-            for pts, bb in self.map["coast"]:
-                if vis(bb): pygame.draw.lines(s, COAST, False, P(pts), 2)
-            if z <= 60:
-                for la0, lo0, la1, lo1 in self.map["runways"]:
-                    a, b = to_px(la0, lo0), to_px(la1, lo1)
-                    if 0 <= a[0] <= LAYER_W and 0 <= a[1] <= LAYER_H: pygame.draw.line(s, RUNWAY, a, b, max(3, int(k * 0.06)))
-        if ready: wd.draw(s, "border", lod, c, org, k, BORDER, lines=True, width=2 if z <= 1200 else 1)
+            wd.draw(s, "border", lod, c, org, k, BORDER, lines=True, width=2 if z <= 1200 else 1)
         inl = lambda la, lo: abs(la - c[0]) <= half_lat and abs(dl(lo)) <= half_lon
         thresh = self._town_threshold(z)
-        places = [p for p in self.map["places"] + wd.labels["places"] if p["pop"] >= thresh and inl(p["lat"], p["lon"])]
-        airports = sorted((a for a in self.map["airports"] + wd.labels["airports"] if self._airport_shown(a, z) and inl(a["lat"], a["lon"])), key=lambda a: -a["rank"])
-        for p in places:
-            x, y = to_px(p["lat"], p["lon"]); pygame.draw.circle(s, TOWN, (x, y), 3)
-        for a in airports:
-            x, y = to_px(a["lat"], a["lon"])
-            r = 7 if a["rank"] == 3 else 5
-            pygame.draw.circle(s, PAPER, (x, y), r + 2); pygame.draw.circle(s, AIRPORT, (x, y), r)
-            pygame.draw.circle(s, PAPER, (x, y), r - 3)
+        bay = self.chart.draw(s, to_px, z)
+        places = [p for p in wd.labels["places"]
+                  if p["pop"] >= thresh and inl(p["lat"], p["lon"]) and not (bay and self.chart.contains(p))]
+        if bay:
+            rank = 15 if z <= 30 else 11 if z <= 105 else 8 if z <= 145 else 6
+            places = [p for p in self.chart.meta["places"] if p["rank"] <= rank
+                      and self.chart.contains(p) and inl(p["lat"], p["lon"])] + places
+        airports = sorted((a for a in wd.labels["airports"] if self._airport_shown(a, z) and inl(a["lat"], a["lon"])), key=lambda a: -a["rank"])
         countries = [n for n in wd.labels["countries"] if z >= 500 and n["min"] <= self._country_level(z) and inl(n["lat"], n["lon"])]
         print(f"map layer {z:.0f} NM ({lod}) in {time.time() - t0:.2f}s", flush=True)
         return s, c, z, ready, (airports, places, countries)
@@ -228,14 +192,42 @@ class MapScreen:
 
     @staticmethod
     def _airport_shown(a, z):
-        return (a["rank"] == 3 and z <= 700) or (a["rank"] == 2 and z <= 110) or (a["rank"] == 1 and z <= 30)
+        return (a["rank"] == 3 and z <= 700) or (a["rank"] == 2 and z <= 65) or (a["rank"] == 1 and z <= 30)
 
     # ---------- input ----------
+    def _menu_items(self):
+        options = [("radar", "Map" if self.radar else "Radar"), ("space", "Space"), ("home", "Home")]
+        for i, (key, label) in enumerate(options):
+            yield key, label, pygame.Rect(14, 62 + 50*i, 178, 50)
+
+    def toggle_radar(self):
+        self.menu_until = 0
+        self.radar = None if self.radar else radar.Radar()
+        self._targets = []
+
+    def show_space(self):
+        self.menu_until = 0
+        self.app.push(SpaceScreen(self.app, self.orbits, bool(self.radar)))
+
+    def _control_at(self, p):
+        if self.status_rect.collidepoint(p):
+            return "menu"
+        for key, rect in self.controls.items():
+            if rect.collidepoint(p):
+                return key
+        if self.menu_until:
+            for key, _, rect in self._menu_items():
+                if rect.collidepoint(p):
+                    return key
+            return "dismiss"
+        return None
+
     def handle(self, e):
         if e.type == PINCH:
             if e.phase == "start":
-                self._down = None; self._dragging = False; self.follow = False; self._anim = None; self._hold = None
-                if self._pressed: self._pressed.pressed = False; self._pressed = None       # a finger that began on a button
+                self.menu_until = 0
+                self._pressed = self._hold = self._down = self._anim = None
+                self._dragging = False
                 self._pinch = (self.zoom, e.center)
             elif e.phase == "move" and self._pinch:
                 z0, last = self._pinch
@@ -245,53 +237,62 @@ class MapScreen:
             elif e.phase == "end":
                 self._pinch = None
             return
+        if e.type == pygame.MOUSEWHEEL and e.y:
+            self.menu_until = 0
+            self._anim = None
+            self.set_zoom_about(self.zoom * 1.16 ** -max(-4, min(e.y, 4)), pygame.mouse.get_pos())
+            return
         if e.type == pygame.KEYDOWN:
+            if self.menu_until and e.key == pygame.K_ESCAPE:
+                self.menu_until = 0
+                return
+            self.menu_until = 0
+            if e.key == pygame.K_r: return self.toggle_radar()
+            if e.key == pygame.K_s: return self.show_space()
+            if e.key == pygame.K_ESCAPE: self.selected = None
             if e.key in (pygame.K_MINUS, pygame.K_LEFTBRACKET): self.zoom_by(ZOOM_STEP)
             if e.key in (pygame.K_EQUALS, pygame.K_RIGHTBRACKET): self.zoom_by(1 / ZOOM_STEP)
             if e.key == pygame.K_h: self.go_home()
             return
         if e.type == pygame.MOUSEBUTTONDOWN:
-            if self._anim: self._glide(); self._anim = None                 # a finger stops a glide where it is
-            self._down = e.pos; self._last = e.pos; self._dragging = False
-            self._pressed = next((b for b in self._buttons() if b.hit(e.pos)), None)
-            if self._pressed: self._pressed.pressed = True
-            self._hold = time.time() if self._pressed is self.b_home else None
+            if self._anim:
+                self._glide()
+                self._anim = None
+            self._down = self._last = e.pos
+            self._dragging = False
+            self._pressed = self._control_at(e.pos)
+            self._hold = time.time() if self._pressed == "home" else None
         elif e.type == pygame.MOUSEMOTION and self._down is not None:
-            if not self._dragging and math.hypot(e.pos[0] - self._down[0], e.pos[1] - self._down[1]) > 14:
-                self._dragging = True; self.follow = False
-            if self._dragging: self.pan_px(e.pos[0] - self._last[0], e.pos[1] - self._last[1])
+            if math.dist(e.pos, self._down) > 12:
+                self._dragging = True
+                self.menu_until = 0
+                self._pressed = self._hold = None
+            if self._dragging:
+                self.pan_px(e.pos[0] - self._last[0], e.pos[1] - self._last[1])
             self._last = e.pos
         elif e.type == pygame.MOUSEBUTTONUP and self._down is not None:
-            self._hold = None
-            if self._pressed: self._pressed.pressed = False; self._pressed = None
-            if not self._dragging: self.tap(self._down)
-            self._down = None; self._dragging = False
-
-    def _buttons(self):
-        bs = [self.b_plus, self.b_minus, self.b_home, self.b_gps, self.b_book]
-        if self.selected: bs += [self.b_follow, self.b_log, self.b_close]
-        return bs
-
-    def log_selected(self):
-        a = self.app.fleet.by_hex.get(self.selected)
-        if a is None: return
-        from pathlib import Path
-        src = Path(self.app.photos.dir) / f"{a.hex}.jpg"
-        if self.app.logbook.press(a, self.route_for(a), src if src.exists() else None, self.app.photos.credit(a.hex)) in ("new", "again"):
-            self._ripple = (self.b_log.rect.centerx, self.b_log.rect.centery, time.time())
-            import random
-            cols = (ORANGE, GREEN, BLUE, RED, (255, 214, 64))
-            parts = [(random.uniform(0, 2 * math.pi), random.uniform(160, 420), random.choice(cols), random.random() < 0.4, random.uniform(-6, 6))
-                     for _ in range(36)]
-            self._party = (time.time(), self.b_log.rect.centerx, self.b_log.rect.centery, parts)
+            self._pressed = self._hold = None
+            if not self._dragging:
+                self.tap(self._down)
+            self._down = None
+            self._dragging = False
 
     def go_home(self):
-        self.follow = False                                  # back to the starting view, not just the place
-        self.glide_to([self.cfg.home_lat, self.cfg.home_lon], float(self.cfg.start_zoom_nm or ZOOM_START))
+        self.selected = None
+        self._center_on_fix = False
+        self.glide_to([self.cfg.home_lat, self.cfg.home_lon], self.start_zoom())
 
-    def go_here(self):
-        here = self.app.gps.here()                          # greyed out (does nothing) until the GPS has a fix
-        if here: self.follow = False; self.glide_to(list(here), self.zoom)
+    def _position(self):
+        if self.cfg.fixed_position:
+            return self.cfg.home_lat, self.cfg.home_lon
+        return self.app.gps.here()
+
+    def recenter(self):
+        self.selected = None
+        position = self._position()
+        self._center_on_fix = position is None
+        if position is not None:
+            self.glide_to(position, self.zoom)
 
     GLIDE_S = 0.45
 
@@ -314,144 +315,80 @@ class MapScreen:
         if t >= 1.0: self.center, self.zoom, self._anim = list(c1), z1, None
 
     def tap(self, p):
-        if self.b_plus.hit(p): return self.zoom_by(1 / ZOOM_STEP)
-        if self.b_minus.hit(p): return self.zoom_by(ZOOM_STEP)
-        if self.b_home.hit(p): return self.go_home()
-        if self.b_gps.hit(p): return self.go_here()
-        if self.b_book.hit(p): return self.app.push(self.app.make_logbook())
-        if self.selected and self.b_close.hit(p): self.selected = None; self.follow = False; return
+        key = self._control_at(p)
+        if key == "menu":
+            self.menu_until = 0 if self.menu_until else time.monotonic() + 6
+            return
+        self.menu_until = 0
+        if key == "dismiss": return
+        if key == "plus": return self.zoom_by(1 / ZOOM_STEP)
+        if key == "minus": return self.zoom_by(ZOOM_STEP)
+        if key == "home": return self.go_home()
+        if key == "radar": return self.toggle_radar()
+        if key == "space": return self.show_space()
+        if key == "recenter": return self.recenter()
         if self.selected and self.card_rect.collidepoint(p):
-            if self.b_follow.hit(p): self.follow = not self.follow; return
-            if self.b_log.hit(p): return self.log_selected()
-            return self.app.push(self.app.make_card(self.selected))
-        self._ripple = (p[0], p[1], time.time())
-        now = time.time(); best, bd = None, HIT
-        for a in self.app.fleet.positioned():
-            x, y = self.to_px(*a.est_pos(now))
-            d = math.hypot(x - p[0], y - p[1])
-            if d < bd: best, bd = a.hex, d
-        if best is None: self.selected = None; self.follow = False
-        elif best == self.selected: self.app.push(self.app.make_card(best))
-        else: self.selected = best; self.follow = False
+            if self.close_rect.collidepoint(p):
+                self.selected = None
+            else:
+                self.app.push(self.app.make_card(self.selected))
+            return
+        # Use the last rendered positions, including which aircraft won an overlap.
+        nearest = min(self._targets, key=lambda item: math.dist(p, item[1]), default=None)
+        if not nearest or math.dist(p, nearest[1]) > HIT:
+            self.selected = None
+            return
+        key, (x, y) = nearest
+        if key == self.selected:
+            return self.app.push(self.app.make_card(key))
+        self.selected = key
+        if y > self.card_rect.top - 96:
+            # Move the new selection clear of the panel once, then allow free panning.
+            self.glide_to(self.to_geo(W/2, H/2 + y - (self.card_rect.top - 136)), self.zoom)
 
     HOLD_S = 3.0
 
     def update(self, dt):
         if self._anim: self._glide()
-        if self._hold and not self._dragging and time.time() - self._hold >= self.HOLD_S:     # grown-ups' door
-            self._hold = None; self._down = None; self.b_home.pressed = False; self._pressed = None
-            self.app.push(self.app.make_admin()); return
-        if self._hold and self._dragging: self._hold = None
-        if self.selected and self.selected not in self.app.fleet.by_hex:
-            self.selected = None; self.follow = False
-        if self.follow and self.selected:
-            la, lo = self.app.fleet.by_hex[self.selected].est_pos(time.time())
-            if la is not None:
-                self.center = [la, lo]
-                self.pan_px(0, -(H / 2 - (H - CARD_H) / 2))       # centre in the map you can see, not under the card
+        # Center once when the GPS becomes ready. Don't interrupt a gesture or a flight card.
+        if self._center_on_fix and not (self._down or self._pinch or self._anim or self.selected):
+            fix = self.app.gps.here()
+            if fix is not None:
+                self._center_on_fix = False
+                self.glide_to(fix, self.zoom)
+        if self.menu_until and not self._down and time.monotonic() >= self.menu_until:
+            self.menu_until = 0
+        if self._hold and time.time() - self._hold >= self.HOLD_S:
+            self._hold = self._down = self._pressed = None
+            self.menu_until = 0
+            self.app.push(self.app.make_admin())
+        if self.selected not in self.app.fleet.by_hex:
+            self.selected = None
 
     # ---------- draw ----------
     def draw(self, s):
         self._refresh_layer()
         self._blit_layer(s)
-        placed: list[pygame.Rect] = [pygame.Rect(W - 90, 24, 90, 296), pygame.Rect(0, 0, 100, 100), pygame.Rect(92, 20, 260, 52)]   # buttons, mode chip
-        if self.selected: placed.append(pygame.Rect(0, H - CARD_H, W, CARD_H))
-        banner = self._banner_state()
-        if banner: placed.append(pygame.Rect(W / 2 - 200, H - 100, 400, 100))
-        self._draw_home(s, placed)
-        sel = self.app.fleet.by_hex.get(self.selected) if self.selected else None
-        if sel: self._draw_route(s, sel, placed)
-        self._draw_planes(s, sel, placed)
-        self._draw_you(s, placed)
-        self._draw_map_labels(s, placed)
-        if self._ripple:
-            x, y, t0 = self._ripple; age = time.time() - t0
-            if age < 0.35:
-                rr = pygame.Surface((120, 120), pygame.SRCALPHA)
-                pygame.draw.circle(rr, (*ORANGE, int(160 * (1 - age / 0.35))), (60, 60), int(12 + 44 * age / 0.35), 4)
-                s.blit(rr, (x - 60, y - 60))
-            else: self._ripple = None
-        self.b_gps.dim = self.app.gps.here() is None
-        for b in (self.b_plus, self.b_minus, self.b_home, self.b_gps, self.b_book): b.draw(s)
-        if self._hold and not self._dragging:                                                 # progress ring while holding Home
-            held = time.time() - self._hold
-            if held > 0.5:
-                b = self.b_home; frac = min(1.0, (held - 0.5) / (self.HOLD_S - 0.5))
-                pygame.draw.arc(s, ORANGE, pygame.Rect(b.cx - b.r - 6, b.cy - b.r - 6 + 3, 2 * b.r + 12, 2 * b.r + 12), math.pi / 2 - 2 * math.pi * frac, math.pi / 2, 5)
-        n = len(self.app.logbook.by_hex)
-        if n:
-            br = pygame.Rect(0, 0, 30, 24); br.center = (self.b_book.cx + 24, self.b_book.cy - 22)
-            pygame.draw.rect(s, ORANGE, br, border_radius=12); pygame.draw.rect(s, PAPER, br, 2, border_radius=12)
-            text(s, str(n), 14, PAPER, br.center, "center", weight="black")
-        self._draw_mode(s)
-        if banner: self._draw_banner(s, *banner)
-        if sel: self._draw_card(s, sel)
-        if self._party: self._draw_party(s)
-
-    PARTY_S = 1.4
-
-    def _draw_party(self, s):
-        """A catch! Confetti bursts from the LOG button and a star flies up to the logbook, which pops."""
-        t0, x0, y0, parts = self._party; t = time.time() - t0
-        if t > self.PARTY_S: self._party = None; return
-        for ang, v, col, star, spin in parts:                                     # confetti with a bit of gravity
-            if t > 1.0: break
-            x = x0 + math.cos(ang) * v * t; y = y0 + math.sin(ang) * v * t + 520 * t * t
-            if star: draw_icon(s, "star", (x, y), col)
-            else:
-                a = spin * t; dx, dy = 6 * math.cos(a), 6 * math.sin(a)
-                pygame.draw.line(s, col, (x - dx, y - dy), (x + dx, y + dy), 5)
-        bx, by = self.b_book.cx, self.b_book.cy                                    # the star's flight to the logbook
-        f = min(1.0, t / 0.9); e = f * f * (3 - 2 * f)
-        if f < 1.0:
-            x = x0 + (bx - x0) * e; y = y0 + (by - y0) * e - math.sin(math.pi * e) * 120
-            big = pygame.Surface((60, 60), pygame.SRCALPHA); draw_icon(big, "star", (30, 30), ORANGE)
-            big = pygame.transform.rotozoom(big, -360 * e, 2.4 - 1.2 * e); s.blit(big, big.get_rect(center=(x, y)))
-        else:
-            g = (t - 0.9) / (self.PARTY_S - 0.9)                                    # the logbook button pops
-            pygame.draw.circle(s, ORANGE, (bx, by), int(self.b_book.r + 6 + 26 * g), max(1, int(6 * (1 - g))))
-
-    BANNER_FOUND_S = 3.0
-
-    def _banner_state(self):
-        """('look', seconds empty) while the map has no planes; ('found', n, age) for a few seconds when they arrive."""
-        now = time.time(); n = len(self.app.fleet.positioned())
-        if n == 0:
-            if self._empty_since is None: self._empty_since = now; self._found = None
-            return ("look", now - self._empty_since) if now - self._empty_since > 1.5 else None   # ignore a blip
-        if self._empty_since is not None:
-            if now - self._empty_since > 1.5: self._found = (n, now)
-            self._empty_since = None
-        if self._found and now - self._found[1] < self.BANNER_FOUND_S:
-            return ("found", len(self.app.fleet.positioned()), now - self._found[1])
-        return None
-
-    def _draw_banner(self, s, kind, *a):
-        """Bottom-centre pill. Looking: a radar sweep + hopping dots (no reading needed). Found: green, tick, count."""
-        if kind == "look":
-            age = a[0]; label = "Looking for planes" if age < 60 else "Still looking for planes"
-            fill, col, extra = PAPER, BLUE, 52; slide = max(0.0, 1 - (age - 1.5) / 0.3)
-        else:
-            n, age = a; label = "Found a plane!" if n == 1 else f"Found {n} planes!"
-            fill, col, extra = GREEN, PAPER, 0; slide = max(0.0, (age - (self.BANNER_FOUND_S - 0.4)) / 0.4)
-        f = T.font(22, weight="black"); tw = f.size(label)[0]
-        r = pygame.Rect(0, 0, 66 + tw + extra + 26, 60); r.midbottom = (W // 2, H - 22 + int(100 * slide ** 2))
-        pygame.draw.rect(s, (170, 180, 190), r.move(0, 4), border_radius=30)
-        pygame.draw.rect(s, fill, r, border_radius=30)
-        pygame.draw.rect(s, OUTLINE if fill == PAPER else fill, r, 3, border_radius=30)
-        cx, cy = r.x + 38, r.centery
-        if kind == "look":                                                        # radar: ring, sweeping arm, blip
-            pygame.draw.circle(s, (215, 230, 246), (cx, cy), 18); pygame.draw.circle(s, BLUE, (cx, cy), 18, 2)
-            ang = time.time() * 3.0
-            pygame.draw.line(s, BLUE, (cx, cy), (cx + 17 * math.cos(ang), cy + 17 * math.sin(ang)), 3)
-            pygame.draw.circle(s, ORANGE, (cx + 8, cy - 7), int(2 + 3 * pulse(1.0)))
-        else: draw_icon(s, "tick", (cx, cy), PAPER)
-        s.blit(f.render(label, True, col), (r.x + 66, cy - f.get_height() // 2))
-        if kind == "look":
-            dx = r.x + 66 + tw + 14
-            for i in range(3):
-                on = int(time.time() * 3) % 4 > i
-                pygame.draw.circle(s, BLUE if on else (205, 214, 224), (dx + i * 16, cy + 6), 5)
+        if self.radar:
+            self.radar.draw(s, (id(self._layer), *self.center, self.zoom))
+        sel = self.app.fleet.by_hex.get(self.selected)
+        rt = self.route_for(sel) if sel else None
+        bottom = self.card_rect.y - 6 if sel else H
+        placed = [self.controls["plus"].union(self.controls["recenter"]).inflate(12, 12),
+                  pygame.Rect(0, bottom - 22, W, H - bottom + 22)]
+        if sel:
+            self._draw_route(s, sel, rt, bottom, placed)
+        self._draw_planes(s, sel, placed, bottom)
+        self._draw_location(s, placed)
+        placed.append(self._draw_mode(s))
+        if not self.radar:
+            self._draw_map_labels(s, placed, rt)
+        self._draw_controls(s)
+        self._draw_footer(s, bottom)
+        if sel:
+            self._draw_card(s, sel, rt)
+        if self.menu_until:
+            self._draw_menu(s)
 
     def _blit_layer(self, s):
         lz = self._layer_zoom; lk = W / lz
@@ -468,259 +405,325 @@ class MapScreen:
             part = pygame.transform.scale(self._layer.subsurface(clip), (max(1, int(clip.w * f)), max(1, int(clip.h * f))))
             s.blit(part, ((clip.x - src.x) * f, (clip.y - src.y) * f))
 
-    def _draw_home(self, s, placed):
-        x, y = self.to_px(self.cfg.home_lat, self.cfg.home_lon)
-        if -20 < x < W + 20 and -20 < y < H + 20:
-            draw_icon(s, "house", (x, y))
-            placed.append(pygame.Rect(x - 14, y - 14, 28, 28))
-            placed.append(halo_text(s, "Home", 13, HOME, (x + 17, y), "midleft"))
-
-    def _draw_you(self, s, placed):
-        """Where we are, as in any maps app: blue dot with a white rim, a soft accuracy halo, a pulse, and a
-        heading cone when moving. Grey once the fix is more than a minute old. On top of everything on the map."""
-        g = self.app.gps
-        if g.lat is None: return
-        live = g.here() is not None
-        x, y = self.to_px(g.lat, g.lon)
+    def _draw_location(self, s, placed):
+        """A hollow ring marks a fixed position. Only a real fix pulses."""
+        position = self._position()
+        if position is None: return
+        x, y = self.to_px(*position)
+        if self.radar and not self.radar.contains(x, y): return
         if not (-40 < x < W + 40 and -40 < y < H + 40): return
-        col = HOME if live else (150, 158, 166)
+        col = HOME
+        placed.append(pygame.Rect(x - 12, y - 12, 24, 24))
+        if self.cfg.fixed_position:
+            pygame.draw.circle(s, PAPER, (x, y), 9)
+            pygame.draw.circle(s, col, (x, y), 7, 4)
+            return
+        g = self.app.gps
         acc_m = max(5.0, (g.hdop or 1.5) * 5.0)                             # rough: ~5 m per unit of HDOP
         acc = int(acc_m / 1852.0 * self.k)
         over = pygame.Surface((240, 240), pygame.SRCALPHA); c = (120, 120)
         if 14 < acc < 118: pygame.draw.circle(over, (*col, 40), c, acc); pygame.draw.circle(over, (*col, 90), c, acc, 1)
-        if live and g.speed_kt > 2 and g.course is not None:                 # which way we're going
+        if g.speed_kt > 2 and g.course is not None:                 # which way we're going
             t = math.radians(g.course - 90); spread = math.radians(30)
             for r, a in ((50, 35), (38, 45), (26, 60)):                      # a fan that fades with distance
                 arc = [(c[0] + r * math.cos(t + spread * (i / 4 - 1)), c[1] + r * math.sin(t + spread * (i / 4 - 1))) for i in range(9)]
                 pygame.draw.polygon(over, (*col, a), [c] + arc)
-        if live:
-            ph = (time.time() % 2.0) / 2.0                                    # a ring that swells and fades
-            pygame.draw.circle(over, (*col, int(110 * (1 - ph))), c, int(10 + 22 * ph), 3)
+        ph = (time.time() % 2.0) / 2.0                                    # a ring that swells and fades
+        pygame.draw.circle(over, (*col, int(110 * (1 - ph))), c, int(10 + 22 * ph), 3)
         pygame.draw.circle(over, (0, 0, 0, 45), (c[0], c[1] + 2), 11)       # little shadow
         s.blit(over, (x - 120, y - 120))
         pygame.draw.circle(s, PAPER, (x, y), 10); pygame.draw.circle(s, col, (x, y), 7)
-        placed.append(pygame.Rect(x - 12, y - 12, 24, 24))
-
-    def _dotted(self, s, a, b, color, step=11, r=2):
-        dx, dy = b[0] - a[0], b[1] - a[1]; L = math.hypot(dx, dy)
-        if L < 1: return
-        ux, uy = dx / L, dy / L
-        for i in range(1, int(min(L, 4000) // step) + 1):
-            x, y = a[0] + ux * step * i, a[1] + uy * step * i
-            if -10 <= x <= W + 10 and -10 <= y <= H + 10: pygame.draw.circle(s, color, (x, y), r)
-            elif i > 3 and (x < -10 and ux < 0 or x > W + 10 and ux > 0 or y < -10 and uy < 0 or y > H + 10 and uy > 0): break
-
-    def _edge_point(self, p):
-        """Where the line from the map centre to p meets the usable edge (clear of card and buttons)."""
-        cx, cy = W / 2, (H - CARD_H) / 2
-        dx, dy = p[0] - cx, p[1] - cy
-        if abs(dx) < 1 and abs(dy) < 1: return p
-        tx = ((W - 110 - cx) if dx > 0 else (cx - 60)) / abs(dx) if dx else 9e9
-        ty = ((H - CARD_H - 26 - cy) if dy > 0 else (cy - 26)) / abs(dy) if dy else 9e9
-        t = min(tx, ty)
-        return cx + dx * t, cy + dy * t
 
     def route_for(self, a):
-        return names.plausible_route(a, self.app.routes.get(a.flight, (a.lat, a.lon), urgent=True))
+        if "demo" in a.sources:
+            return self.app.demo.routes.get(a.hex)
+        position = (a.lat, a.lon)
+        online = self.app.routes.get(a.flight, position, urgent=True)
+        rt = names.plausible_route(a, online)
+        if (rt and rt.origin and rt.dest) or not a.flight:
+            return rt
 
-    def _draw_route(self, s, a, placed):
-        rt = self.route_for(a)
+        # A callsign can be reassigned. Try the existing local schedule if the
+        # network result is pending, missing or geographically implausible.
+        key = (a.hex, a.flight)
+        if self._local_key != key or time.monotonic() >= self._local_until:
+            row = self.app.offdb.route(a.flight, position)
+            self._local_route = Route(row["origin"], row["dest"], None) if row else None
+            self._local_key = key
+            self._local_until = time.monotonic() + 30
+        local = names.plausible_route(a, self._local_route)
+        if local and local.origin and local.dest:
+            return Route(local.origin, local.dest, rt.airline if rt else None)
+        return rt
+
+    def _route_target(self, a, rt, px):
+        """Direct line to a known destination, otherwise a short track indicator."""
+        dest = rt.dest if rt else None
+        if dest and dest.get("lat") is not None and dest.get("lon") is not None:
+            return self.to_px(dest["lat"], dest["lon"])
+        heading = a.heading()
+        if heading is None or a.on_ground or a.gs == 0:
+            return None
+        angle = math.radians(heading)
+        return px[0] + 94 * math.sin(angle), px[1] - 94 * math.cos(angle)
+
+    def _draw_route(self, s, a, rt, bottom, placed):
         px = self.to_px(*a.est_pos(time.time()))
-        for ap, past in ((rt.origin if rt else None, True), (rt.dest if rt else None, False)):
-            if not ap or ap.get("lat") is None: continue
-            q = self.to_px(ap["lat"], ap["lon"])
-            col = INK_SOFT if past else T.SIGNAL
-            self._dotted(s, px, q, col, r=2 if past else 3)
-            lab = names.place(ap)
-            if 0 <= q[0] <= W and 0 <= q[1] <= H - CARD_H:
-                pygame.draw.circle(s, PAPER, q, 10); pygame.draw.circle(s, col, q, 7)
-                placed.append(halo_text(s, lab, 15, col if past else ROUTE, (q[0], q[1] + 12), "midtop"))
-            # off-screen airports: the dotted line running off the edge is enough - the card names them
+        if self.radar and not self.radar.contains(*px): return
+        trail = [self.to_px(la, lo) for la, lo, _ in a.trail]
+        if self.radar: trail = [p for p in trail if self.radar.contains(*p)]
+        old_clip = s.get_clip()
+        s.set_clip((0, 0, W, bottom))
+        if trail:
+            pygame.draw.lines(s, NAVY, False, trail + [px], 5)
+            pygame.draw.lines(s, YELLOW, False, trail + [px], 3)
+        target = self._route_target(a, rt, px)
+        if target and 0 <= px[0] <= W and 0 <= px[1] <= bottom:
+            self._dotted(s, px, target, bottom, placed)
+        s.set_clip(old_clip)
 
-    def _draw_planes(self, s, sel, placed):
+    def _dotted(self, s, start, end, bottom, placed):
+        length = math.dist(start, end)
+        if length < 30: return
+        dx, dy = (end[0] - start[0]) / length, (end[1] - start[1]) / length
+        color = radar.GREEN if self.radar else WHITE
+        tip = None
+        for d in range(30, int(length) + 1, 11):
+            x, y = round(start[0]+dx*d), round(start[1]+dy*d)
+            if not (6 <= x < W-6 and 6 <= y < bottom-26): break
+            if self.radar and not self.radar.contains(x, y): break
+            placed.append(pygame.Rect(x-5, y-5, 10, 10))
+            if tip:
+                pygame.draw.circle(s, NAVY, tip, 4)
+                pygame.draw.circle(s, color, tip, 3)
+            tip = x, y
+        if tip:
+            x, y = tip
+            arrow = [(x+5*dx, y+5*dy), (x-5*dx+5*dy, y-5*dy-5*dx), (x-5*dx-5*dy, y-5*dy+5*dx)]
+            pygame.draw.polygon(s, NAVY, arrow, 3)
+            pygame.draw.polygon(s, color, arrow)
+
+    def _draw_planes(self, s, sel, placed, bottom):
         now = time.time()
-        trail = self._trail; trail.fill((0, 0, 0, 0))
-        fb = T.font(14, True)
+        size = 32 if self.zoom <= 30 else 28 if self.zoom <= 60 else 24 if self.zoom <= 125 else 19 if self.zoom <= 250 else 16
+        if self.radar: size = min(23, size)
         items = []
         for a in self.app.fleet.positioned():
             x, y = self.to_px(*a.est_pos(now))
-            if -30 <= x <= W + 30 and -30 <= y <= H + 30:
-                items.append((math.hypot(x - W / 2, y - H / 2), a, x, y))
-        items.sort(key=lambda t: t[0])
-        if self.zoom > 400: return self._draw_planes_wide(s, sel, placed, items)
-        for _, a, x, y in items[:40]: self.app.routes.get(a.flight, (a.lat, a.lon))      # warm the route cache, nearest first (labels only read it)
-        scale = 1.15 if self.zoom <= 30 else 1.0 if self.zoom <= 110 else 0.8
-        drawn = []
-        for _, a, x, y in items:                                   # pass 1: trails and icons
-            col = T.alt_color(a.alt, a.on_ground) if not a.on_ground else (150, 155, 160)
-            is_sel = sel is not None and a.hex == sel.hex
-            pts = [self.to_px(la, lo) for la, lo, _ in a.trail]
-            if len(pts) > 1:
-                for i in range(len(pts) - 1):
-                    pygame.draw.line(trail, (*col, int(40 + 120 * i / len(pts))), pts[i], pts[i + 1], 2)
-            sc = scale * (0.7 if a.on_ground else 1.0) * (1.25 if is_sel else 1.0)
-            if is_sel: pygame.draw.circle(s, ORANGE, (x, y), int((20 + 5 * pulse()) * sc), 4)
+            if self.radar and not self.radar.contains(x, y): continue
+            if -12 < x < W + 12 and -12 < y < bottom + 12:
+                items.append((a, round(x), round(y)))
+        # Give flying aircraft priority over parked ones. Check only nearby cells
+        # so a whole-continent view doesn't require pairwise distance tests.
+        items.sort(key=lambda t: (t[0] is not sel, t[0].on_ground, -(t[0].gs or 0)))
+        self._targets = []
+        drawn, cells = [], {}
+        for a, x, y in items:
+            i, j = x // size, y // size
+            gap = size * (.86 if a.on_ground else .68)
+            if any((u-x)**2 + (v-y)**2 < gap**2
+                   for ii in (i-1, i, i+1) for jj in (j-1, j, j+1)
+                   for u, v in cells.get((ii, jj), ())):
+                continue
+            cells.setdefault((i, j), []).append((x, y))
+            drawn.append((a, x, y))
+            if 0 <= x < W and 0 <= y < bottom:
+                self._targets.append((a.hex, (x, y)))
+
+        if self.zoom <= 400 and self.app.mode != "demo":
+            nearest = sorted(drawn, key=lambda t: (t[1]-W/2)**2 + (t[2]-H/2)**2)
+            for a, _, _ in nearest[:40]:
+                self.app.routes.get(a.flight, (a.lat, a.lon))
+
+        for a, x, y in reversed(drawn):
+            color = SELECTED if a is sel else AMBER if a.on_ground else YELLOW
+            if self.radar:
+                color = YELLOW if a is sel else radar.GREEN if a.on_ground else radar.PALE
+            length = size + 6 if a is sel else int(size * .72) if a.on_ground else size
+            subdued = sel is not None and a is not sel
+            if subdued:
+                length = max(12, round(length * .8))
+            if a is sel:
+                radius = length // 2 + 6
+                pygame.draw.circle(s, NAVY, (x, y), radius + 1, 4)
+                pygame.draw.circle(s, WHITE, (x, y), radius, 2)
             hdg = a.heading()
-            if hdg is None:                                   # no idea which way: an honest dot
-                pygame.draw.circle(s, col, (x, y), int(7 * sc)); pygame.draw.circle(s, INK, (x, y), int(7 * sc), 1)
-            elif names.kind(a) == "Helicopter":
-                self._draw_heli(s, x, y, hdg, sc, col)
+            if hdg is None:
+                # Do not imply a northbound track when no heading was reported.
+                pygame.draw.circle(s, NAVY, (x, y), 6)
+                pygame.draw.circle(s, color, (x, y), 4)
             else:
-                t = math.radians(hdg); ct, st = math.cos(t), math.sin(t)
-                poly = [(x + (px * ct - py * st) * sc, y + (px * st + py * ct) * sc) for px, py in PLANE]
-                pygame.draw.polygon(s, col, poly); pygame.draw.polygon(s, INK, poly, 1)
-            r = int(12 * sc); placed.append(pygame.Rect(x - r, y - r, 2 * r, 2 * r))
-            if self.app.logbook.has(a.hex): draw_icon(s, "star", (x + 11 * sc, y - 11 * sc), ORANGE)
-            drawn.append((a, x, y, sc, is_sel))
-        s.blit(trail, (0, 0))
-        for a, x, y, sc, is_sel in drawn:                          # pass 2: names, avoiding everything so far
-            img = label_surf(names.label_for(a, self.app.routes.get(a.flight)), 14, INK if not is_sel else ROUTE)
-            off = int(16 * sc)
-            place(s, img, placed, [("midleft", (x + off, y)), ("midright", (x - off, y)), ("midtop", (x, y + off)), ("midbottom", (x, y - off))])
+                img = symbol(round(hdg / 3) * 3 % 360, length, color, names.kind(a) == "Helicopter", subdued)
+                s.blit(img, img.get_rect(center=(x, y)))
+            pad = length // 2 + (7 if a is sel else 0)
+            placed.append(pygame.Rect(x - pad, y - pad, 2*pad, 2*pad))
 
-    _SPRITES: dict = {}
-
-    def _sprite(self, hdg, alt, ground):
-        """Small plane icon for wide views, pre-drawn per 15 deg of heading and 4000 ft band (blits, not polygons)."""
-        tiny = self.zoom > 1500                                       # whole countries on screen: specks, not a carpet
-        key = (int(hdg // 15) % 24 if hdg is not None else -1, -1 if ground else (alt or 0) // 4000, tiny)
-        img = self._SPRITES.get(key)
-        if img is None:
-            col = (150, 155, 160) if ground else T.alt_color(key[1] * 4000 + 2000)
-            img = pygame.Surface((18, 18), pygame.SRCALPHA)
-            if key[0] < 0: pygame.draw.circle(img, col, (9, 9), 4); pygame.draw.circle(img, INK, (9, 9), 4, 1)
-            else:
-                t = math.radians(key[0] * 15 + 7.5); ct, st = math.cos(t), math.sin(t); sc = 0.38 if tiny else 0.62
-                poly = [(9 + (px * ct - py * st) * sc, 9 + (px * st + py * ct) * sc) for px, py in PLANE]
-                pygame.draw.polygon(img, col, poly)
-                if not tiny: pygame.draw.polygon(img, INK, poly, 1)
-            self._SPRITES[key] = img
-        return img
-
-    def _draw_planes_wide(self, s, sel, placed, items):
-        """Zoomed right out there can be thousands: sprites only, no trails, names for the few nearest the middle."""
-        for _, a, x, y in items:
-            s.blit(self._sprite(a.heading(), a.alt, a.on_ground), (x - 9, y - 9))
-        for _, a, x, y in items[:12]:
-            r = pygame.Rect(x - 7, y - 7, 14, 14)
-            if sel is not None and a.hex == sel.hex: pygame.draw.circle(s, ORANGE, (x, y), int(14 + 4 * pulse()), 3)
-            img = label_surf(names.label_for(a, self.app.routes.get(a.flight)), 13, INK)
-            placed.append(r); place(s, img, placed, [("midleft", (x + 11, y)), ("midright", (x - 11, y))])
-        if sel is not None and not any(a.hex == sel.hex for _, a, _, _ in items[:12]):
-            x, y = self.to_px(*sel.est_pos(time.time())); pygame.draw.circle(s, ORANGE, (x, y), int(14 + 4 * pulse()), 3)
-
-    def _draw_heli(self, s, x, y, hdg, sc, col):
-        """Top-down helicopter at the same footprint as a plane: cabin, short boom, rotor disc with blades."""
-        t = math.radians(hdg); ct, st = math.cos(t), math.sin(t)
-        R = lambda px, py: (x + (px * ct - py * st) * sc, y + (px * st + py * ct) * sc)
-        boom = [(-1.2, 3), (1.2, 3), (0.8, 10), (-0.8, 10)]
-        pygame.draw.polygon(s, col, [R(*p) for p in boom]); pygame.draw.polygon(s, INK, [R(*p) for p in boom], 1)
-        pygame.draw.line(s, INK, R(-3, 9.5), R(3, 9.5), max(1, int(1.5 * sc)))                # tail rotor
-        cabin = [(0, -7), (3.5, -4), (4, 1), (2.5, 4), (-2.5, 4), (-4, 1), (-3.5, -4)]
-        pygame.draw.polygon(s, col, [R(*p) for p in cabin]); pygame.draw.polygon(s, INK, [R(*p) for p in cabin], 1)
-        disc = pygame.Surface((int(20 * sc) + 2, int(20 * sc) + 2), pygame.SRCALPHA)            # rotor disc, faint
-        pygame.draw.circle(disc, (*INK, 70), (disc.get_width() // 2, disc.get_height() // 2), int(8 * sc), 1)
-        s.blit(disc, (x - disc.get_width() // 2, y - 1 - disc.get_height() // 2))
-        for a0 in (30, 150):                                                                  # two short blades
-            a1 = math.radians(a0); dx, dy = 7.5 * math.cos(a1), 7.5 * math.sin(a1)
-            pygame.draw.line(s, INK, R(-dx, -dy - 1), R(dx, dy - 1), max(1, int(1.5 * sc)))
-        pygame.draw.circle(s, INK, R(0, -1), max(1, int(1.8 * sc)))
-
-    def _draw_map_labels(self, s, placed):
-        """Airport and town names, placed after the planes so nothing important is covered."""
+    def _draw_map_labels(self, s, placed, rt):
         airports, places, countries = self._labels
-        for k in countries:                                                          # big and soft, under everything else
-            x, y = self.to_px(k["lat"], k["lon"])
-            if not (-100 <= x <= W + 100 and -20 <= y <= H + 20): continue
-            img = label_surf(k["name"].upper(), 15, COUNTRY, True)
-            lr = img.get_rect(center=(x, y))
-            if not any(lr.colliderect(p) for p in placed): placed.append(lr); s.blit(img, lr)
+
+        def label(img, x, y, offsets):
+            for dx, dy in offsets:
+                r = img.get_rect(center=(x + dx, y + dy))
+                if s.get_rect().contains(r) and r.collidelist(placed) == -1:
+                    s.blit(img, r)
+                    placed.append(r.inflate(6, 2))
+                    return True
+            return False
+
+        highlighted = set()
+        if rt:
+            for ap, role in ((rt.dest, "TO"), (rt.origin, "FROM")):
+                if not ap or ap.get("lat") is None or ap.get("lon") is None: continue
+                x, y = self.to_px(ap["lat"], ap["lon"])
+                if not (0 <= x < W and 0 <= y < self.card_rect.top): continue
+                code = airport_name(ap)
+                if code == "—": continue
+                ink = YELLOW if role == "TO" else WHITE
+                tag = T.font(14, weight="black").render(f"{role} {code}", True, ink)
+                badge = pygame.Surface((tag.get_width()+14, 24), pygame.SRCALPHA)
+                pygame.draw.rect(badge, NAVY, badge.get_rect(), border_radius=6)
+                badge.blit(tag, tag.get_rect(center=badge.get_rect().center))
+                side = badge.get_width()//2 + 14
+                if label(badge, x, y, [(0, -29), (0, 29), (-side, 0), (side, 0),
+                                        (side, -24), (-side, -24), (side, 24), (-side, 24)]):
+                    highlighted.add(code)
+                    if pygame.Rect(x-6, y-6, 12, 12).collidelist(placed) < 0:
+                        pygame.draw.circle(s, NAVY, (x, y), 7)
+                        pygame.draw.circle(s, ink, (x, y), 4)
         for a in airports:
+            if airport_name(a) in highlighted: continue
             x, y = self.to_px(a["lat"], a["lon"])
-            if not (-100 <= x <= W + 20 and -20 <= y <= H + 20): continue
-            r = 7 if a["rank"] == 3 else 5
-            label = (a["city"] or a["name"]) + (" Airport" if a["rank"] == 3 else "")
-            img = label_surf(label, 14 if a["rank"] == 3 else 12, AIRPORT, a["rank"] == 3)
-            lr = img.get_rect(midleft=(x + r + 5, y))
-            if lr.right < 0 or lr.top > H - (CARD_H if self.selected else 0): continue
-            if not any(lr.colliderect(p) for p in placed):
-                placed.append(lr); s.blit(img, lr)
+            if not (0 <= x < W and 0 <= y < H): continue
+            code = a.get("iata") or a.get("icao")
+            if not code: continue
+            img = label_surf(code, 13, WHITE, True, NAVY)
+            offsets = [(0, 0), (0, -24), (0, 24), (38, 0), (-38, 0),
+                       (-35, -20), (35, 20), (35, -20), (-35, 20), (0, -38), (0, 38)]
+            label(img, x, y, offsets)
+        for p in countries:
+            x, y = self.to_px(p["lat"], p["lon"])
+            if 0 < x < W and 0 < y < H:
+                label(label_surf(p["name"].upper(), 16, TOWN), x, y, [(0, 0)])
         for p in places:
             x, y = self.to_px(p["lat"], p["lon"])
-            if not (-100 <= x <= W + 20 and -20 <= y <= H + 20): continue
-            big = p["pop"] > 200000
-            img = label_surf(p["name"], 13 if big else 12, TOWN, big)
-            lr = img.get_rect(midleft=(x + 6, y))
-            if lr.right < 0 or lr.top > H - (CARD_H if self.selected else 0): continue
-            if not any(lr.colliderect(q) for q in placed):
-                placed.append(lr); s.blit(img, lr)
+            if not (0 < x < W and 0 < y < H): continue
+            major = p.get("rank", 99) <= 6 or p.get("pop", 0) >= 300000
+            size = 17 if major else 14 if p.get("rank", 99) <= 8 else 13
+            img = label_surf(p["name"], size, TOWN, True, (224, 224, 211))
+            offsets = [(0, 0)]
+            if major:
+                side = img.get_width() // 2 + 5
+                offsets += [(-side, 0), (side, 0), (0, -22), (0, 22), (side, -22), (-side, -22)]
+            label(img, x, y, offsets)
+
+    def _draw_controls(self, s):
+        ink, bg, rule = (radar.GREEN, radar.PANEL, radar.GRID) if self.radar else (WHITE, NAVY, T.RULE_STRONG)
+        for key, r in self.controls.items():
+            x, y = r.center
+            fill = rule if self._pressed == key else bg
+            if key == "recenter":
+                pygame.draw.rect(s, fill, r, border_radius=10)
+                pygame.draw.circle(s, ink, (x, y), 10, 2)
+                for dx, dy in ((0, -1), (0, 1), (-1, 0), (1, 0)):
+                    pygame.draw.line(s, ink, (x + 9*dx, y + 9*dy), (x + 13*dx, y + 13*dy), 2)
+                dot = HOME if not self.radar and self._position() else ink
+                pygame.draw.circle(s, dot, (x, y), 4)
+                continue
+            top, bottom = (10, 0) if key == "plus" else (0, 10)
+            pygame.draw.rect(s, fill, r,
+                             border_top_left_radius=top, border_top_right_radius=top,
+                             border_bottom_left_radius=bottom, border_bottom_right_radius=bottom)
+            pygame.draw.line(s, ink, (x-10, y), (x+10, y), 3)
+            if key == "plus":
+                pygame.draw.line(s, ink, (x, y-10), (x, y+10), 3)
+            else:
+                pygame.draw.line(s, rule, (x-15, r.y), (x+15, r.y))
 
     def _draw_mode(self, s):
-        """Where the planes are coming from. Quiet when all is well, loud when it isn't."""
         mode = self.app.mode
-        if mode == "wifi": label, icon, fill, col = "Wi-Fi", "wifi", PAPER, GREEN
-        elif mode == "antenna": label, icon, fill, col = "Antenna", "antenna", ORANGE, PAPER
-        else: label, icon, fill, col = "No signal", "wifi", RED, PAPER        # the banner does the friendly bit
-        f = T.font(15, weight="extrabold"); w = f.size(label)[0] + 52
-        r = pygame.Rect(92, 26, w, 40)
-        pygame.draw.rect(s, fill, r, border_radius=20); pygame.draw.rect(s, OUTLINE if fill == PAPER else fill, r, 2, border_radius=20)
-        draw_icon(s, icon, (r.x + 22, r.centery), col if fill == PAPER else PAPER)
-        s.blit(f.render(label, True, col if fill == PAPER else PAPER), (r.x + 40, r.centery - f.get_height() // 2))
+        state = {"wifi": "LIVE", "demo": "LIVE", "antenna": "ANTENNA"}.get(mode, "NO SIGNAL")
+        color = T.RISK if state == "NO SIGNAL" else (76, 225, 154)
+        if not self.cfg.fixed_position and getattr(self.app.gps, "present", False) and self.app.gps.here() is None:
+            state += "  ·  GPS searching"
         b = self.app.battery
         if b.present and b.percent is not None:
-            pw = T.font(14, weight="extrabold").size(f"{b.percent}%")[0]
-            br = pygame.Rect(r.right + 10, 26, 50 + pw + (16 if b.charging else 0) + 14, 40)     # icon + text + bolt, never clipped
-            pygame.draw.rect(s, PAPER, br, border_radius=20); pygame.draw.rect(s, OUTLINE, br, 2, border_radius=20)
-            bx, by = br.x + 14, br.centery
-            pygame.draw.rect(s, INK, (bx, by - 7, 24, 14), 2, border_radius=3); pygame.draw.rect(s, INK, (bx + 25, by - 3, 3, 6))
-            fillc = GREEN if b.percent > 30 else ORANGE if b.percent > 12 else RED
-            pygame.draw.rect(s, fillc, (bx + 3, by - 4, int(18 * b.percent / 100), 8), border_radius=1)
-            tr = text(s, f"{b.percent}%", 14, INK, (bx + 36, by), "midleft", weight="extrabold")
-            if b.charging:                                                                    # a little bolt
-                x0 = tr.right + 5
-                pygame.draw.polygon(s, ORANGE, [(x0 + 4, by - 8), (x0, by + 1), (x0 + 4, by + 1), (x0 + 2, by + 8), (x0 + 8, by - 2), (x0 + 4, by - 2)])
+            state += "   " + ("+" if b.charging else "") + f"{b.percent}%"
+        width = T.font(14, weight="black").size(state)[0] + 58
+        r = pygame.Rect(14, 14, width, 38)
+        self.status_rect = r.inflate(10, 12)
+        ink = radar.GREEN if self.radar else WHITE
+        if not self.radar:
+            pygame.draw.rect(s, NAVY, r, border_radius=10)
+        if mode != "demo" or time.monotonic() % 1.2 < 0.6:
+            pygame.draw.circle(s, color, (r.x + 16, r.centery), 5)
+        text(s, state, 14, ink, (r.x+28, r.centery), "midleft", weight="black")
+        x, y = r.right - 16, r.centery
+        d = -2 if self.menu_until else 2
+        pygame.draw.lines(s, ink, False, [(x-5, y-d), (x, y+d), (x+5, y-d)], 2)
+        return r
 
-    def _draw_card(self, s, a):
+    def _draw_menu(self, s):
+        ink, bg, rule = (radar.GREEN, radar.PANEL, radar.GRID) if self.radar else (WHITE, NAVY, T.RULE_STRONG)
+        items = list(self._menu_items())
+        pygame.draw.rect(s, bg, items[0][2].union(items[-1][2]), border_radius=10)
+        for key, label, r in items:
+            if key == self._pressed:
+                pygame.draw.rect(s, rule, r, border_radius=10)
+            x, y = r.left + 26, r.centery
+            if key == "space":
+                icon = satellite(ink, 29)
+                s.blit(icon, icon.get_rect(center=(x, y)))
+            elif key == "radar" and not self.radar:
+                radar.radar_icon(s, (x, y), ink)
+            elif key == "radar":
+                pygame.draw.lines(s, ink, True, [(x-11,y-7),(x-4,y-10),(x+4,y-7),(x+11,y-10),
+                                                 (x+11,y+7),(x+4,y+10),(x-4,y+7),(x-11,y+10)], 2)
+                for d in (-4, 4):
+                    pygame.draw.line(s, ink, (x+d, y-8), (x+d, y+8))
+            elif key == "home":
+                pygame.draw.lines(s, ink, False, [(x-11, y), (x, y-10), (x+11, y)], 3)
+                pygame.draw.lines(s, ink, False, [(x-8, y-2), (x-8, y+9), (x+8, y+9), (x+8, y-2)], 3)
+                if self._hold:
+                    frac = min(1, (time.time() - self._hold) / self.HOLD_S)
+                    pygame.draw.arc(s, ink, (x-19, y-19, 38, 38), math.pi/2 - math.tau*frac, math.pi/2, 3)
+            text(s, label, 17, ink, (x+26, y), "midleft", bold=True)
+
+    def _draw_footer(self, s, bottom):
+        if self.radar:
+            text(s, f"{radar.RADIUS / self.k:.1f} NM", 14, radar.DIM, (20, bottom-14), "bottomleft", bold=True)
+            r = self._credit.get_rect(bottomright=(W-6, bottom-2))
+            pygame.draw.rect(s, radar.BG, r.inflate(12, 4), border_top_left_radius=6)
+            s.blit(self._credit, r)
+            return
+        # Scale in nautical miles for the current horizontal map extent.
+        nm = max(n for n in (.5, 1, 2, 5, 10, 20, 50, 100, 200, 500) if n <= self.zoom / 7)
+        y = bottom - 12
+        width = round(nm * self.k)
+        pts = [(16, y-5), (16, y), (16+width, y), (16+width, y-5)]
+        pygame.draw.lines(s, NAVY, False, pts, 4)
+        pygame.draw.lines(s, WHITE, False, pts, 2)
+        halo_text(s, f"{nm:g} NM", 12, WHITE, (16 + width//2, y-2), "midbottom", halo=NAVY)
+        r = self._credit.get_rect(bottomright=(W-6, bottom-2))
+        pygame.draw.rect(s, NAVY, r.inflate(12, 4), border_top_left_radius=6)
+        s.blit(self._credit, r)
+
+    def _draw_card(self, s, a, rt):
         r = self.card_rect
-        pygame.draw.rect(s, PAPER, r)
-        pygame.draw.rect(s, OUTLINE, (0, r.y, W, 3))
-        ph = self.app.photos.get(a.hex)
-        pr = pygame.Rect(14, r.y + 16, 200, 128)
-        pygame.draw.rect(s, CHIP, pr.inflate(8, 8), border_radius=14)
-        if ph: s.blit(vscale(ph, pr.w, pr.h), pr)
+        y = r.centery
+        pygame.draw.rect(s, radar.PANEL if self.radar else NAVY, r, border_radius=14)
+        title = fit_text(a.label, 24, 148, weight="black")
+        text(s, title, 24, YELLOW, (28, y-12), "midleft", weight="black")
+        label = fit_text(names.label_for(a, rt), 16, 150, bold=True)
+        text(s, label, 16, LIGHT, (28, y+15), "midleft", bold=True)
+        for x in (186, 548):
+            pygame.draw.line(s, T.RULE_STRONG, (x, y-24), (x, y+24))
+        if rt and (rt.origin or rt.dest):
+            route_strip(s, rt, (367, y), 348)
         else:
-            s.blit(plane_art(pr.w, pr.h, names.kind(a), names.kind(a) == "Helicopter"), pr)
-        rt = self.route_for(a)
-        x0, maxw = pr.right + 22, W - pr.right - 22 - 194
-        ident = a.reg or a.hex.upper()
-        text(s, fit_text(names.label_for(a, rt), 28, maxw, weight="extrabold"), 28, INK, (x0, r.y + 8), "topleft", weight="extrabold")
-        kind = names.plane_type(a.type, a.desc) if a.type else names.kind(a)
-        text(s, fit_text(f"{kind} ({ident})", 16, maxw, weight="bold"), 16, INK_SOFT, (x0, r.y + 44), "topleft", weight="bold")
-        has_route = bool(rt and (rt.origin or rt.dest))
-        if has_route: route_line(s, names.place(rt.origin), names.place(rt.dest), 21, ROUTE, (x0, r.y + 66), maxw)
-        chips = []
-        if a.on_ground: chips.append(("on the ground", "level"))
-        else:
-            if a.alt is not None:
-                chips.append((f"{a.alt:,} ft", "up" if (a.vr or 0) > 300 else "down" if (a.vr or 0) < -300 else "level"))
-            if a.gs: chips.append((f"{a.gs * 1.151:.0f} mph", "speed"))
-        def row_w(sz, cs):
-            f = T.font(sz, weight="bold")
-            return sum(f.size(t)[0] + 24 + (22 if ic else 0) for t, ic in cs) + 10 * (len(cs) - 1)
-        if not a.on_ground:
-            _, eta = names.flight_times_short(a, rt)          # "lands in 25 min" / "landing now!"
-            if eta:
-                short = eta.replace("lands in ", "").replace("landing now!", "landing!")
-                chips.append((eta if row_w(17, chips + [(eta, "clock")]) <= maxw else short, "clock"))
-        if "local" in a.sources: chips.append(("our antenna", "antenna"))
-        size = 17
-        while size > 13 and row_w(size, chips) > maxw: size -= 1
-        x, y = x0, r.y + 104 + (17 - size) // 2
-        for t, ic in chips: x = chip(s, (x, y), t, ic, size).right + 10
-        self.b_follow.draw(s, fill=GREEN if self.follow else ORANGE, label="FOLLOWING" if self.follow else "FOLLOW")
-        st = self.app.logbook.state(a)
-        if st == "new":    self.b_log.icon = "plus"; self.b_log.draw(s, fill=PAPER, color=INK, label="LOG")
-        elif st == "again": self.b_log.icon = "star"; self.b_log.draw(s, fill=PAPER, color=INK, label="SEEN AGAIN")
-        elif st == "full":  self.b_log.icon = None; self.b_log.draw(s, fill=(236, 238, 240), color=(160, 168, 176), label="BOOK FULL")
-        else:               self.b_log.icon = "tick"; self.b_log.draw(s, fill=GREEN, color=PAPER, label="LOGGED")
-        self.b_close.draw(s)
+            text(s, direction_summary(a), 22, WHITE, (367, y-12), "center", weight="black")
+            text(s, distance_from_home(a), 16, LIGHT, (367, y+15), "center", bold=True)
+        metric(s, 599, y, "ALTITUDE", altitude(a))
+        metric(s, 695, y, "SPEED", speed(a))
+        x = self.close_rect.centerx
+        for sign in (-1, 1):
+            pygame.draw.line(s, LIGHT, (x-7, y-7*sign), (x+7, y+7*sign), 2)

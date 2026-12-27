@@ -68,8 +68,8 @@ class DongleSleeper:
         self._last_cmd = time.time(); print(f"power: readsb {verb} ({'wifi ok' if verb == 'stop' else 'feed down'})", flush=True)
 
     def tick(self):
-        now = time.time(); net = self.app.net
-        want = (not net.ok) or net.fails >= 2            # start the antenna early: two failed polls in a row, don't wait for staleness
+        now = time.time()
+        want = not self.app.net.ok
         if want != self.want_running: self.want_running, self.since = want, now
         held = now - self.since
         if now - self._last_cmd < 10: return

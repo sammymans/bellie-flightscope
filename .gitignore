@@ -1,7 +1,14 @@
 # generated / local
+.DS_Store
+.venv/
+.pytest_cache/
+.ruff_cache/
 __pycache__/
 *.pyc
-case/.venv/
+# Local slicer projects and OS images can include machine-specific settings.
+case/out/*.3mf
+provision/*.img
+provision/*.img.xz
 case/out/parts/
 case/out/*_raw.png
 case/out/*.svg

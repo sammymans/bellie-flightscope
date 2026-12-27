@@ -10,7 +10,7 @@ network:
   #   wlan0:
   #     dhcp4: true
   #     optional: true
-  #     regulatory-domain: "GB"
+  #     regulatory-domain: "US"
   #     access-points:
   #       "YOUR-SSID":
   #         password: "YOUR-PASSWORD"

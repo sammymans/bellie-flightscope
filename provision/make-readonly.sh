@@ -3,8 +3,8 @@
 #   Run on a Linux machine as root, card in the reader, Pi shut down:   sudo provision/make-readonly.sh [/dev/sda]
 # - rootfs shrinks to ROOT_GB and runs read-only under overlayroot (writes go to RAM, gone at reboot)
 # - a new ext4 partition LABEL=fsdata, mounted at /data, holds everything that must persist:
-#     /data/logbook  <- ~/.cache/flightscope-logbook   /data/config <- ~/.config/flightscope
-#     /data/cache    <- ~/.cache/flightscope (routes, photos)
+#     /data/config   <- ~/.config/flightscope
+#     /data/cache    <- ~/.cache/flightscope (routes, photos, orbital data)
 #     /data/nm       bind on /etc/NetworkManager/system-connections, /data/netplan bind on /etc/netplan
 #       (Wi-Fi joined from the setup screen survives a reboot)
 # - /boot/firmware is mounted read-only
@@ -42,14 +42,12 @@ move() {   # move dir $1 (on root) into $D/$2, leave a symlink to /data/$2
   if [ -d "$1" ] && [ ! -L "$1" ]; then cp -a "$1/." "$D/$2/"; rm -rf "$1"; fi
   mkdir -p "$(dirname "$1")"; ln -sfn "/data/$2" "$1"; chown -h 1000:1000 "$1"; chown -R 1000:1000 "$D/$2"
 }
-move "$H/.cache/flightscope-logbook" logbook
 move "$H/.config/flightscope" config
 move "$H/.cache/flightscope" cache
 for pair in "etc/NetworkManager/system-connections nm 700" "etc/netplan netplan 755"; do
   set -- $pair; mkdir -p "$D/$2"; chmod "$3" "$D/$2"
   cp -a "$M/$1/." "$D/$2/" 2>/dev/null || true
 done
-[ -s "$D/logbook/logbook.json" ] && echo "logbook: $(python3 -c "import json,sys; print(len(json.load(open(sys.argv[1]))))" "$D/logbook/logbook.json") planes moved"
 
 echo "== fstab, boot read-only, overlay on"
 F=$M/etc/fstab

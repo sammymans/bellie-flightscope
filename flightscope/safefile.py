@@ -20,6 +20,3 @@ def copy_file(src, dst: Path):
     with open(src, "rb") as a, open(tmp, "wb") as b:
         shutil.copyfileobj(a, b); b.flush(); os.fsync(b.fileno())
     tmp.replace(dst); _sync_dir(dst.parent)
-
-def remove(path: Path):
-    path = Path(path); path.unlink(); _sync_dir(path.parent)

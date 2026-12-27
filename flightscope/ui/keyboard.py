@@ -2,8 +2,8 @@
 from __future__ import annotations
 import time, pygame
 from . import theme as T
-from .widgets import text, fit_text
-from .kid import Pill, draw_icon, PAPER, INK, INK_SOFT, CHIP, OUTLINE, ORANGE, GREEN, SHADOW
+from .widgets import Pill, draw_icon, text, fit_text
+from .theme import PAPER, INK, INK_SOFT, CHIP, OUTLINE, ORANGE, GREEN, SHADOW
 
 W, H = 800, 480
 ROWS = [["q", "w", "e", "r", "t", "y", "u", "i", "o", "p"],

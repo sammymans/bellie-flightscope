@@ -54,10 +54,15 @@ class SdlDisplay:
     def __init__(self, size=(800, 480), windowed=False):
         if not windowed: os.environ.setdefault("SDL_VIDEODRIVER", "kmsdrm")
         pygame.display.init()
-        self.surface = pygame.display.set_mode(size, 0 if windowed else pygame.FULLSCREEN)
+        self.window = pygame.display.set_mode(size, 0 if windowed else pygame.FULLSCREEN)
+        # Compose on opaque RGB like the framebuffer. SDL's macOS window can
+        # expose an alpha channel, leaving black boxes behind transparent icons.
+        self.surface = pygame.Surface(size, 0, 32, (0xFF0000, 0xFF00, 0xFF, 0))
         pygame.display.set_caption("Flightscope")
         pygame.mouse.set_visible(windowed)
-    def flip(self): pygame.display.flip()
+    def flip(self):
+        self.window.blit(self.surface, (0, 0))
+        pygame.display.flip()
     def close(self): pass
 
 def _mode(cfg) -> str:

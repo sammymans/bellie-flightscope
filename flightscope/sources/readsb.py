@@ -8,7 +8,6 @@ class ReadsbSource:
     def __init__(self, cfg):
         self.path = cfg.readsb_json
         self.stamp = 0.0
-        self._mtime = 0.0
         self._rows: list[dict] = []
 
     @property
@@ -17,15 +16,21 @@ class ReadsbSource:
 
     @property
     def ok(self) -> bool:
-        return time.time() - self.stamp < 10
+        return bool(self._rows) and 0 <= time.time() - self.stamp < 10
 
-    def snapshot(self) -> list[dict]:
+    def refresh(self):
         try:
             m = os.stat(self.path).st_mtime
-            if m != self._mtime:
+            if m != self.stamp:
                 with open(self.path) as fh:
                     d = json.load(fh)
-                self._rows, self._mtime, self.stamp = d.get("aircraft") or [], m, time.time()
+                self._rows = [r for r in d.get("aircraft") or []
+                              if r.get("lat") is not None and r.get("lon") is not None
+                              and (r.get("seen_pos") or 0) < 75]
+                self.stamp = m
         except (OSError, ValueError):
             self._rows = []
+            self.stamp = 0.0
+
+    def snapshot(self) -> list[dict]:
         return list(self._rows)

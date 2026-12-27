@@ -2,7 +2,6 @@
 # Small power savings on the Pi, idempotent.   tools/power-trim.sh [host]
 #  - Ethernet: NetworkManager leaves eth0 unmanaged and eth-off.service puts the link down (the PHY powers down)
 #  - HDMI: both HDMI connectors disabled on the kernel command line (video=HDMI-A-n:d; the DSI panel is DSI-1)
-#    (HDMI audio is already off: snd_bcm2835.enable_hdmi=0)
 # Writes through the read-only overlay (overlayroot-chroot) and the read-only boot partition; reboot to apply HDMI.
 set -euo pipefail
 HOST="${1:-pi@flightscope.local}"

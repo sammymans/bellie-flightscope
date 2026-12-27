@@ -1,6 +1,7 @@
-# runtime on the Pi (installed into ~/venv by provision/user-data)
+# Pi runtime. See README.md for the smaller desktop setup.
 pygame-ce>=2.5
+numpy
+skyfield>=1.48
 evdev>=1.6
 smbus2>=0.4
 pyserial>=3.5
-# case/ only: cadquery (installed separately; heavy)

@@ -11,7 +11,7 @@ WorkingDirectory=/home/pi/flightscope
 Environment=FLIGHTSCOPE_DISPLAY=fb
 Environment=SDL_VIDEODRIVER=dummy
 Environment=PYTHONUNBUFFERED=1
-Environment=FLIGHTSCOPE_DEBUG=1
+Environment=SDL_AUDIODRIVER=dummy
 # fbcon stays bound (it is what flushes /dev/fb0 to the panel); hide its cursor and put the boot picture back over
 # any console text while Python starts (flightscope-bootsplash.service shows it first)
 ExecStartPre=+/bin/sh -c 'echo 1 > /sys/class/vtconsole/vtcon1/bind 2>/dev/null; printf "\033[?25l\033[2J" > /dev/tty1; [ -f /data/cache/bootsplash.fb ] && cat /data/cache/bootsplash.fb > /dev/fb0; true'
