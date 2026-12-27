@@ -290,9 +290,17 @@ class MapScreen:
     def recenter(self):
         self.selected = None
         position = self._position()
-        self._center_on_fix = position is None
         if position is not None:
+            self._center_on_fix = False
             self.glide_to(position, self.zoom)
+            return
+        # A laptop with no GPS stays usable: recenter on the configured home.
+        # A present receiver with no fix yet still waits, then jumps once.
+        if getattr(self.app.gps, "present", False):
+            self._center_on_fix = True
+            return
+        self._center_on_fix = False
+        self.glide_to([self.cfg.home_lat, self.cfg.home_lon], self.zoom)
 
     GLIDE_S = 0.45
 

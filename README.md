@@ -14,16 +14,18 @@ The dotted line points toward the destination when the route is known. Switch to
 
 ## Try it on your laptop
 
-From the repo root, run this with [uv](https://docs.astral.sh/uv/). Wi-Fi is enough for live flights.
+Clone the repo, then from the repo root run this with [uv](https://docs.astral.sh/uv/). Wi-Fi is enough for live flights. A laptop with no GPS stays on the configured home and remains usable.
 
 ```sh
+git clone https://github.com/sammymans/bellie-flightscope.git
+cd bellie-flightscope
 uv run --python 3.12 --with pygame-ce --with numpy --with skyfield python -m flightscope --windowed
 ```
 
-Add `--demo` to preview 12 simulated flights. The app also uses them when neither real feed is available. On Map and Radar, a **blinking green dot** beside **LIVE** means simulated flights. A **steady green dot** means real traffic. Check **Status → Plane feed** for the source.
+Home defaults to San Francisco. Pass `--home lat,lon` to start somewhere else, for example `--home 40.7128,-74.0060`. Add `--demo` to preview 12 simulated flights. The app also uses them when neither real feed is available. On Map and Radar, a **blinking green dot** beside **LIVE** means simulated flights. A **steady green dot** means real traffic. Check **Status → Plane feed** for the source.
 
 - Tap a plane, then its summary for details.
-- Drag to pan. A pulsing blue dot shows your current GPS position. The button below **+ / −** recenters without changing zoom, waiting for a GPS fix if needed.
+- Drag to pan. With a GPS fix, a pulsing blue dot shows your current position. With no GPS, the map stays on home and the button below **+ / −** recenters there without changing zoom.
 - Tap the top-left status to switch views. Hold **Home** there for three seconds to change the startup name or move home from San Francisco.
 - In **Settings → Map position**, choose **Fix at home** to use a stationary blue ring and recenter on the saved location. Choose **Switch to GPS** to restore GPS positioning.
 - Keyboard shortcuts are **R** for radar, **S** for space, **H** for home and **Q** to quit.

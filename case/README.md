@@ -11,7 +11,7 @@ As fitted:
 | Part | Position |
 |---|---|
 | FlightAware Pro Stick Plus | bottom edge, centred, in a snap-fit cradle |
-| GPS (Adafruit Ultimate GPS) | top-left corner, standing on its short edge, ceramic patch facing out through the top wall |
+| GPS (Adafruit Ultimate GPS) | top-left corner, standing on its short edge, ceramic patch facing out through the top wall. Same board named in [Pi setup](../docs/raspberry-pi.md); the app reads it on the Pi serial port. |
 | USB-C charge socket | top right of the back face |
 | Power switch (12 mm latching) | top wall, right-hand end |
 | SMA bulkhead | top wall, directly behind the power switch |
